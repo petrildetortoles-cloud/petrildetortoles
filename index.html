@@ -463,7 +463,6 @@ html.cargando body::before{content:"";position:fixed;top:0;left:0;z-index:200;he
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile, sendEmailVerification, reload } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where, runTransaction, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { getStorage, ref as sRef, uploadBytesResumable, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
 /* ============================================================
    1) CONEXIÓN CON FIREBASE
@@ -602,14 +601,6 @@ const ERRORES = {
   "auth/too-many-requests":"Demasiados intentos. Prueba de nuevo en unos minutos.",
   "auth/network-request-failed":"No hay conexión. Inténtalo de nuevo.",
   "permission-denied":"No tienes permiso para hacer esto, o las plazas ya están completas.",
-  "storage/unauthorized":"No se ha podido subir el vídeo: revisa que las reglas de Storage estén publicadas, que el archivo sea un vídeo y que no pase de 200 MB.",
-  "storage/unauthenticated":"Tienes que entrar con tu cuenta para subir vídeos.",
-  "storage/quota-exceeded":"Se ha llenado el espacio para vídeos. Revisa el plan de Firebase.",
-  "storage/retry-limit-exceeded":"La conexión ha fallado mientras se subía el vídeo. Inténtalo de nuevo.",
-  "storage/canceled":"Se ha cancelado la subida del vídeo.",
-  "storage/bucket-not-found":"El almacenamiento de vídeos no está activado en Firebase (Storage).",
-  "storage/project-not-found":"El almacenamiento de vídeos no está activado en Firebase (Storage).",
-  "storage/unknown":"No se ha podido subir el vídeo. Comprueba que Storage está activado en Firebase."
 };
 const errMsg = e => ERRORES[e?.code] || e?.message || "Ha ocurrido un error. Inténtalo de nuevo.";
 
@@ -967,12 +958,11 @@ const S = {
   galerias:{}, galAbierta:{},
   adm:{ tab:"socios", edit:null, abierto:{}, recuentos:{}, datos:{}, externos:{}, privado:{}, abiertoSocio:{}, ordenSocios:null, busqueda:"" }
 };
-let auth, db, storage;
+let auth, db;
 if(!S.demo){
   const app = initializeApp(FIREBASE_CONFIG);
   auth = getAuth(app);
   db = getFirestore(app);
-  storage = getStorage(app);
 }
 
 const enDias = (n,h=19) => { const d=new Date(Date.now()+n*864e5); d.setHours(h,0,0,0); return aLocalInput(d); };
@@ -1802,6 +1792,7 @@ async function vistaAdmin(){
   if(tab==="noticias") D.noticias = await leerNoticias();
   if(tab==="junta") D.junta = await leer("junta");
   if(tab==="sobre") D.sobre = await cargarSobre();
+  if(tab==="web"){ try{ await cargarCfgVideos(true); }catch(e){ console.error(e); S.cfgVideos = {}; } }
   const pend = D.socios.filter(u=>u.estado==="pendiente").length + (D.vinculos||[]).length;
   const cuerpo = {socios:admSocios, noticias:admNoticias, actividades:admActividades, proyectos:admProyectos, junta:admJunta, sobre:admSobre, encuestas:admEncuestas, web:admWeb}[tab]();
   return `<section class="contenedor pagina"><h1 class="h-pag">Panel de la junta</h1>
@@ -2153,6 +2144,13 @@ function admWeb(){
       <h3 style="margin-top:12px">Redes sociales</h3>
       <div class="fila-campos">${REDES.map(([k,t])=>`<div class="campo"><label for="red-${k}">${t}</label><input id="red-${k}" name="red-${k}" placeholder="https://..." value="${esc(a.redes[k])}"></div>`).join("")}</div>
       <div><button class="btn" type="submit">Guardar cambios</button></div>
+    </form>
+    <form class="formu" data-form="cfgVideos" style="margin-top:48px">
+      <h3>Vídeos (GitHub)</h3>
+      <p class="suave" style="margin:0">Los vídeos que se suben desde el panel se guardan en el repositorio de GitHub de la web, en la carpeta «videos». Estos datos solo los ven los administradores.</p>
+      <div class="campo"><label for="gh-repo">Repositorio (usuario/nombre)</label><input id="gh-repo" name="repo" autocomplete="off" value="${esc(S.cfgVideos?.repo||"petrildetortoles-cloud/petrildetortoles")}"></div>
+      <div class="campo"><label for="gh-token">Token de GitHub</label><input id="gh-token" name="token" type="password" autocomplete="off" placeholder="${S.cfgVideos?.token ? "Guardado. Déjalo vacío para mantenerlo" : "github_pat_..."}"><small>Token «fine-grained» con acceso solo a este repositorio y permiso «Contents: Read and write». Da acceso a modificar la web, así que no lo compartas fuera de la junta.</small></div>
+      <div><button class="btn" type="submit">Guardar y comprobar</button></div>
     </form></div>`;
 }
 
@@ -2487,29 +2485,82 @@ function campoFotos(ed, etiqueta="Fotos (opcional)", max=MAX_FOTOS){
     <small>Puedes elegir varias a la vez, hasta ${max} en total. Se reducen automáticamente.</small></div>`;
 }
 /* ---------- Vídeos subidos desde el panel (Firebase Storage) ---------- */
-const MAX_VIDEOS = 10, MAX_MB_VIDEO = 200;
-const esVideoSubido = u => /^https:\/\/firebasestorage\.googleapis\.com\//.test(String(u||""));
+/* Los vídeos se suben al repositorio de GitHub de la web (carpeta "videos/") y los publica
+   GitHub Pages. El token de GitHub lo guarda la junta en Panel > Web y solo lo leen los administradores. */
+const MAX_VIDEOS = 10, MAX_MB_VIDEO = 95;
+const GH_API = "https://api.github.com";
+const baseWeb = () => new URL(".", location.href.split("#")[0]);
+function rutaVideoGithub(u){
+  try{ const x = new URL(u), b = baseWeb(); if(x.origin!==b.origin || !x.pathname.startsWith(b.pathname)) return "";
+    const r = decodeURIComponent(x.pathname.slice(b.pathname.length)); return /^videos\/.+\.(?:mp4|mov|m4v|webm)$/i.test(r) ? r : ""; }catch{ return ""; }
+}
+const esVideoSubido = u => !!rutaVideoGithub(u) || /^https:\/\/(?:firebasestorage\.googleapis\.com\/|res\.cloudinary\.com\/[^/]+\/video\/upload\/)/.test(String(u||""));
+async function cargarCfgVideos(forzar=false){
+  if(S.cfgVideos && !forzar) return S.cfgVideos;
+  if(S.demo) return (S.cfgVideos = {});
+  const sn = await getDoc(doc(db,"ajustesJunta","videos"));
+  return (S.cfgVideos = sn.exists() ? sn.data() : {});
+}
+async function gh(metodo, ruta, cuerpo){
+  const cfg = S.cfgVideos || {};
+  const r = await fetch(`${GH_API}/repos/${cfg.repo}${ruta}`, {method:metodo, headers:{"Authorization":`Bearer ${cfg.token}`, "Accept":"application/vnd.github+json", "X-GitHub-Api-Version":"2022-11-28"}, body: cuerpo ? JSON.stringify(cuerpo) : undefined});
+  const j = await r.json().catch(()=>({}));
+  if(!r.ok) throw errorGithub(r.status, j.message);
+  return j;
+}
+function errorGithub(status, msg){
+  if(status===401) return new Error("GitHub no acepta el token: puede que haya caducado. Crea uno nuevo y ponlo en Panel > Web > Vídeos.");
+  if(status===403) return new Error("El token de GitHub no tiene permiso para escribir en el repositorio (Contents: Read and write).");
+  if(status===404) return new Error("No encuentro el repositorio de GitHub. Revisa en Panel > Web > Vídeos que esté bien escrito (usuario/nombre) y que el token tenga acceso a él.");
+  if(status===413 || /too large|size/i.test(msg||"")) return new Error(`El vídeo es demasiado grande para GitHub (máximo ${MAX_MB_VIDEO} MB).`);
+  return new Error(`GitHub: ${msg || "error "+status}`);
+}
+const aBase64 = file => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = () => ko(new Error("No se ha podido leer el vídeo.")); r.readAsDataURL(file); });
 function campoVideos(ed){
   const todos = ed.videos||[], subidos = todos.filter(esVideoSubido), enlaces = todos.filter(v=>!esVideoSubido(v));
   return `<div class="campo"><label for="videosArchivo">Vídeos (opcional)</label>
     ${subidos.length ? `<div class="mini-fotos">${subidos.map((u,i)=>`<label class="mini-foto"><video src="${esc(u)}#t=0.1" preload="metadata" muted playsinline aria-label="Vídeo ${i+1}"></video><span><input type="checkbox" name="quitarVideo" value="${esc(u)}"> Quitar</span></label>`).join("")}</div>` : ""}
     <input id="videosArchivo" name="videosArchivo" type="file" accept="video/*" multiple>
-    <small>Elige vídeos del móvil o del ordenador, hasta ${MAX_MB_VIDEO} MB cada uno (un minuto grabado en 1080p ocupa unos 100 MB). Se suben al pulsar el botón de guardar; no cierres la página hasta que termine.</small>
+    <small>Elige vídeos del móvil o del ordenador, hasta ${MAX_MB_VIDEO} MB cada uno (un minuto grabado en 1080p ocupa unos 100 MB; si pasa, grábalo en 720p o recórtalo). Se suben al pulsar el botón de guardar; no cierres la página hasta que termine. Un vídeo recién subido tarda uno o dos minutos en poder verse, mientras GitHub actualiza la web. «Quitar» lo borra también de GitHub.</small>
     <p class="meta" data-progreso-video aria-live="polite" style="margin-top:6px"></p></div>
   <div class="campo"><label for="videos">O enlaces a vídeos (opcional)</label><textarea id="videos" name="videos" style="min-height:70px" placeholder="https://www.youtube.com/watch?v=...">${esc(enlaces.join("\n"))}</textarea>
     <small>Uno por línea. Valen YouTube (también Shorts), Instagram, Facebook, TikTok, Vimeo y Google Drive (en Drive, compártelo con «cualquier persona con el enlace»).</small></div>`;
 }
-function subirVideo(file, carpeta, alProgresar){
-  const limpio = file.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^\w.-]+/g,"-").slice(-60) || "video";
-  const tipo = file.type || ({mov:"video/quicktime", webm:"video/webm", m4v:"video/mp4"}[(limpio.split(".").pop()||"").toLowerCase()] || "video/mp4");
-  const tarea = uploadBytesResumable(sRef(storage, `videos/${carpeta}/${Date.now()}-${limpio}`), file, {contentType:tipo, cacheControl:"public,max-age=31536000"});
-  return new Promise((ok, ko) => tarea.on("state_changed",
-    sn => alProgresar(sn.totalBytes ? Math.round(sn.bytesTransferred/sn.totalBytes*100) : 0),
-    ko,
-    async () => { try{ ok(await getDownloadURL(tarea.snapshot.ref)); }catch(e){ ko(e); } }));
+async function subirVideo(file, carpeta, alProgresar){
+  const cfg = S.cfgVideos || {};
+  const limpio = file.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^\w.-]+/g,"-").slice(-60) || "video.mp4";
+  const ruta = `videos/${carpeta}/${Date.now()}-${/\.(mp4|mov|m4v|webm)$/i.test(limpio) ? limpio : limpio+".mp4"}`;
+  alProgresar(0);
+  const contenido = await aBase64(file);
+  return new Promise((ok, ko) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `${GH_API}/repos/${cfg.repo}/contents/${ruta.split("/").map(encodeURIComponent).join("/")}`);
+    xhr.setRequestHeader("Authorization", `Bearer ${cfg.token}`);
+    xhr.setRequestHeader("Accept", "application/vnd.github+json");
+    xhr.setRequestHeader("X-GitHub-Api-Version", "2022-11-28");
+    xhr.upload.onprogress = e => { if(e.lengthComputable) alProgresar(Math.min(99, Math.round(e.loaded/e.total*100))); };
+    xhr.onerror = () => ko(new Error("Se ha cortado la conexión mientras se subía el vídeo. Inténtalo de nuevo."));
+    xhr.onload = () => {
+      let j = {}; try{ j = JSON.parse(xhr.responseText); }catch{}
+      if(xhr.status>=200 && xhr.status<300) return ok(new URL(ruta, baseWeb()).href);
+      ko(errorGithub(xhr.status, j.message));
+    };
+    xhr.send(JSON.stringify({message:`Vídeo subido desde la web: ${file.name}`, content:contenido}));
+  });
 }
+/* Borra del repositorio los vídeos que se quitan (o los de algo que se elimina) */
 async function borrarVideos(urls){
-  for(const u of urls||[]) if(esVideoSubido(u)){ try{ await deleteObject(sRef(storage, u)); }catch(e){ console.error("No se ha podido borrar el vídeo", e); } }
+  const rutas = (urls||[]).map(rutaVideoGithub).filter(Boolean);
+  if(!rutas.length) return;
+  try{ await cargarCfgVideos(); }catch(e){ console.error(e); return; }
+  if(!S.cfgVideos?.repo || !S.cfgVideos?.token) return;
+  for(const ruta of rutas){
+    try{
+      const enc = ruta.split("/").map(encodeURIComponent).join("/");
+      const info = await gh("GET", `/contents/${enc}`);
+      await gh("DELETE", `/contents/${enc}`, {message:`Vídeo borrado desde la web: ${ruta}`, sha:info.sha});
+    }catch(e){ console.error("No se ha podido borrar el vídeo", ruta, e); }
+  }
 }
 /* Lee el campo de vídeos: valida los enlaces, sube los archivos nuevos y devuelve la lista final */
 async function prepararVideos(f, fd, previos, carpeta){
@@ -2526,6 +2577,10 @@ async function prepararVideos(f, fd, previos, carpeta){
   }
   if(mantenidos.length + enlaces.length + archivos.length > MAX_VIDEOS) throw new Error(`Como máximo ${MAX_VIDEOS} vídeos en total.`);
   if(archivos.length && S.demo) throw new Error("En modo demostración no se pueden subir vídeos.");
+  if(archivos.length){
+    const cfg = await cargarCfgVideos();
+    if(!cfg.repo || !cfg.token) throw new Error("Para subir vídeos, primero pon los datos de GitHub en Panel de la junta > Web > Vídeos.");
+  }
   const subidos = [], prog = f.querySelector("[data-progreso-video]");
   S.subiendo = archivos.length > 0;
   try{
@@ -2913,6 +2968,19 @@ const FORMS = {
     if(opciones.length<2) return toast("Escribe al menos dos opciones","error");
     await addDoc(collection(db,"encuestas"),{pregunta:fd.get("pregunta").trim(), opciones, abierta:true, creado:serverTimestamp()});
     toast("Encuesta lanzada"); refrescar();
+  },
+  async cfgVideos(f,fd){
+    const repo = String(fd.get("repo")||"").trim().replace(/^https?:\/\/github\.com\//,"").replace(/\.git$|\/$/g,"");
+    const token = String(fd.get("token")||"").trim() || S.cfgVideos?.token || "";
+    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)) return toast("Escribe el repositorio como usuario/nombre","error");
+    if(!token) return toast("Pega el token de GitHub","error");
+    const previo = S.cfgVideos; S.cfgVideos = {repo, token};
+    try{
+      const info = await gh("GET", "");
+      if(info.permissions && !info.permissions.push) throw new Error("El token puede ver el repositorio pero no escribir en él. Dale el permiso «Contents: Read and write».");
+    }catch(e){ S.cfgVideos = previo; throw e; }
+    await setDoc(doc(db,"ajustesJunta","videos"), {repo, token}); S.cfgVideos = {repo, token};
+    toast("Conexión con GitHub comprobada y guardada"); return pintar();
   },
   async ajustes(f,fd){
     const redes = {}; REDES.forEach(([k])=>redes[k]=fd.get("red-"+k).trim());
