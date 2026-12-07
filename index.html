@@ -344,6 +344,9 @@ html[data-modo="oscuro"] .tabla-socios thead th{color:var(--papel)}
 @media(max-width:560px){.galeria.g3{grid-template-columns:1fr 1fr}}
 .video{position:relative;aspect-ratio:16/9;margin:16px 0;max-width:820px;background:#000}
 .video.vertical{aspect-ratio:9/16;max-width:340px}
+.video.archivo{aspect-ratio:auto}
+.video.archivo video{display:block;width:100%;max-height:80vh;background:#000}
+.mini-foto video{width:104px;height:78px;object-fit:cover;border:1px solid var(--linea);background:#000}
 .video.alto{aspect-ratio:auto;height:min(740px,88vh);max-width:400px;background:transparent}
 .proy .video{margin:12px 0}
 .video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
@@ -460,6 +463,7 @@ html.cargando body::before{content:"";position:fixed;top:0;left:0;z-index:200;he
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile, sendEmailVerification, reload } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where, runTransaction, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getStorage, ref as sRef, uploadBytesResumable, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
 /* ============================================================
    1) CONEXIÓN CON FIREBASE
@@ -597,7 +601,15 @@ const ERRORES = {
   "auth/weak-password":"La contraseña debe tener al menos 6 caracteres.",
   "auth/too-many-requests":"Demasiados intentos. Prueba de nuevo en unos minutos.",
   "auth/network-request-failed":"No hay conexión. Inténtalo de nuevo.",
-  "permission-denied":"No tienes permiso para hacer esto, o las plazas ya están completas."
+  "permission-denied":"No tienes permiso para hacer esto, o las plazas ya están completas.",
+  "storage/unauthorized":"No se ha podido subir el vídeo: revisa que las reglas de Storage estén publicadas, que el archivo sea un vídeo y que no pase de 200 MB.",
+  "storage/unauthenticated":"Tienes que entrar con tu cuenta para subir vídeos.",
+  "storage/quota-exceeded":"Se ha llenado el espacio para vídeos. Revisa el plan de Firebase.",
+  "storage/retry-limit-exceeded":"La conexión ha fallado mientras se subía el vídeo. Inténtalo de nuevo.",
+  "storage/canceled":"Se ha cancelado la subida del vídeo.",
+  "storage/bucket-not-found":"El almacenamiento de vídeos no está activado en Firebase (Storage).",
+  "storage/project-not-found":"El almacenamiento de vídeos no está activado en Firebase (Storage).",
+  "storage/unknown":"No se ha podido subir el vídeo. Comprueba que Storage está activado en Firebase."
 };
 const errMsg = e => ERRORES[e?.code] || e?.message || "Ha ocurrido un error. Inténtalo de nuevo.";
 
@@ -955,11 +967,12 @@ const S = {
   galerias:{}, galAbierta:{},
   adm:{ tab:"socios", edit:null, abierto:{}, recuentos:{}, datos:{}, externos:{}, privado:{}, abiertoSocio:{}, ordenSocios:null, busqueda:"" }
 };
-let auth, db;
+let auth, db, storage;
 if(!S.demo){
   const app = initializeApp(FIREBASE_CONFIG);
   auth = getAuth(app);
   db = getFirestore(app);
+  storage = getStorage(app);
 }
 
 const enDias = (n,h=19) => { const d=new Date(Date.now()+n*864e5); d.setHours(h,0,0,0); return aLocalInput(d); };
@@ -2424,7 +2437,10 @@ const ACCIONES = {
     }
     const tipoGal = {actividades:"actividad", proyectos:"proyecto"}[el.dataset.col];
     if(tipoGal){ try{ await deleteDoc(doc(db,"galerias",claveGal(tipoGal,id))); }catch(e){ console.error(e); } delete S.galerias[claveGal(tipoGal,id)]; }
-    await deleteDoc(doc(db,el.dataset.col,id)); toast("Eliminado"); refrescar();
+    const videosItem = ((S.adm.datos[el.dataset.col]||[]).find(x=>x.id===id)||{}).videos;
+    await deleteDoc(doc(db,el.dataset.col,id));
+    await borrarVideos(videosItem);
+    toast("Eliminado"); refrescar();
   },
   async recuento(id){ S.adm.recuentos[id]=await contarVotos(id); return pintar(); },
   async cerrar(id){
@@ -2470,10 +2486,64 @@ function campoFotos(ed, etiqueta="Fotos (opcional)", max=MAX_FOTOS){
     <input id="fotosArchivo" name="fotos" type="file" accept="image/*" multiple>
     <small>Puedes elegir varias a la vez, hasta ${max} en total. Se reducen automáticamente.</small></div>`;
 }
+/* ---------- Vídeos subidos desde el panel (Firebase Storage) ---------- */
+const MAX_VIDEOS = 10, MAX_MB_VIDEO = 200;
+const esVideoSubido = u => /^https:\/\/firebasestorage\.googleapis\.com\//.test(String(u||""));
 function campoVideos(ed){
-  return `<div class="campo"><label for="videos">Vídeos (opcional)</label><textarea id="videos" name="videos" style="min-height:80px" placeholder="https://www.youtube.com/watch?v=...">${esc((ed.videos||[]).join("\n"))}</textarea>
-    <small>Pega los enlaces, uno por línea. Valen YouTube (también Shorts), Instagram, Facebook, TikTok, Vimeo y Google Drive (en Drive, compártelo con «cualquier persona con el enlace»). Para un vídeo grabado con el móvil, lo más fácil es subirlo a YouTube como «oculto» o a la cuenta de Instagram o Facebook de la asociación y pegar aquí el enlace.</small></div>`;
+  const todos = ed.videos||[], subidos = todos.filter(esVideoSubido), enlaces = todos.filter(v=>!esVideoSubido(v));
+  return `<div class="campo"><label for="videosArchivo">Vídeos (opcional)</label>
+    ${subidos.length ? `<div class="mini-fotos">${subidos.map((u,i)=>`<label class="mini-foto"><video src="${esc(u)}#t=0.1" preload="metadata" muted playsinline aria-label="Vídeo ${i+1}"></video><span><input type="checkbox" name="quitarVideo" value="${esc(u)}"> Quitar</span></label>`).join("")}</div>` : ""}
+    <input id="videosArchivo" name="videosArchivo" type="file" accept="video/*" multiple>
+    <small>Elige vídeos del móvil o del ordenador, hasta ${MAX_MB_VIDEO} MB cada uno (un minuto grabado en 1080p ocupa unos 100 MB). Se suben al pulsar el botón de guardar; no cierres la página hasta que termine.</small>
+    <p class="meta" data-progreso-video aria-live="polite" style="margin-top:6px"></p></div>
+  <div class="campo"><label for="videos">O enlaces a vídeos (opcional)</label><textarea id="videos" name="videos" style="min-height:70px" placeholder="https://www.youtube.com/watch?v=...">${esc(enlaces.join("\n"))}</textarea>
+    <small>Uno por línea. Valen YouTube (también Shorts), Instagram, Facebook, TikTok, Vimeo y Google Drive (en Drive, compártelo con «cualquier persona con el enlace»).</small></div>`;
 }
+function subirVideo(file, carpeta, alProgresar){
+  const limpio = file.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^\w.-]+/g,"-").slice(-60) || "video";
+  const tipo = file.type || ({mov:"video/quicktime", webm:"video/webm", m4v:"video/mp4"}[(limpio.split(".").pop()||"").toLowerCase()] || "video/mp4");
+  const tarea = uploadBytesResumable(sRef(storage, `videos/${carpeta}/${Date.now()}-${limpio}`), file, {contentType:tipo, cacheControl:"public,max-age=31536000"});
+  return new Promise((ok, ko) => tarea.on("state_changed",
+    sn => alProgresar(sn.totalBytes ? Math.round(sn.bytesTransferred/sn.totalBytes*100) : 0),
+    ko,
+    async () => { try{ ok(await getDownloadURL(tarea.snapshot.ref)); }catch(e){ ko(e); } }));
+}
+async function borrarVideos(urls){
+  for(const u of urls||[]) if(esVideoSubido(u)){ try{ await deleteObject(sRef(storage, u)); }catch(e){ console.error("No se ha podido borrar el vídeo", e); } }
+}
+/* Lee el campo de vídeos: valida los enlaces, sube los archivos nuevos y devuelve la lista final */
+async function prepararVideos(f, fd, previos, carpeta){
+  previos = previos || [];
+  const enlaces = String(fd.get("videos")||"").split("\n").map(t=>t.trim()).filter(Boolean);
+  const malo = enlaces.find(l=>!videoInfo(l));
+  if(malo) throw new Error(`No reconozco este enlace de vídeo (valen YouTube, Vimeo, Google Drive, Instagram, TikTok y Facebook): ${malo}`);
+  const quitar = new Set(fd.getAll("quitarVideo"));
+  const mantenidos = previos.filter(v=>esVideoSubido(v) && !quitar.has(v)), quitados = previos.filter(v=>esVideoSubido(v) && quitar.has(v));
+  const archivos = fd.getAll("videosArchivo").filter(x=>x && x.size);
+  for(const a of archivos){
+    if(!(a.type||"").startsWith("video/") && !/\.(mp4|mov|m4v|webm)$/i.test(a.name)) throw new Error(`«${a.name}» no es un vídeo.`);
+    if(a.size > MAX_MB_VIDEO*1024*1024) throw new Error(`«${a.name}» ocupa ${Math.round(a.size/1048576)} MB. El máximo son ${MAX_MB_VIDEO} MB: recórtalo o grábalo en menor calidad.`);
+  }
+  if(mantenidos.length + enlaces.length + archivos.length > MAX_VIDEOS) throw new Error(`Como máximo ${MAX_VIDEOS} vídeos en total.`);
+  if(archivos.length && S.demo) throw new Error("En modo demostración no se pueden subir vídeos.");
+  const subidos = [], prog = f.querySelector("[data-progreso-video]");
+  S.subiendo = archivos.length > 0;
+  try{
+    for(let i=0;i<archivos.length;i++){
+      subidos.push(await subirVideo(archivos[i], carpeta, pc => { if(prog) prog.textContent = `Subiendo vídeo ${i+1} de ${archivos.length}: ${pc}%`; }));
+    }
+  }catch(e){ await borrarVideos(subidos); throw e; }
+  finally{ S.subiendo = false; if(prog) prog.textContent = ""; }
+  return {videos:[...mantenidos, ...subidos, ...enlaces], subidos, quitados};
+}
+/* Sube los vídeos, guarda y, si algo falla, no deja vídeos sueltos en Storage */
+async function conVideos(f, fd, previos, carpeta, guardar){
+  const v = await prepararVideos(f, fd, previos, carpeta);
+  try{ await guardar(v.videos); }
+  catch(e){ await borrarVideos(v.subidos); throw e; }
+  await borrarVideos(v.quitados);
+}
+window.addEventListener("beforeunload", e => { if(S.subiendo){ e.preventDefault(); e.returnValue = ""; } });
 async function fotosDeFormulario(fd, previas, max=MAX_FOTOS){
   const quitar = new Set(fd.getAll("quitarFoto").map(Number));
   const fotos = previas.filter((_,i)=>!quitar.has(i));
@@ -2492,11 +2562,12 @@ function videoInfo(url){
   if((m = /drive\.google\.com\/(?:file\/d\/|open\?id=)([\w-]+)/.exec(u))) return {src:`https://drive.google.com/file/d/${m[1]}/preview`};
   if((m = /instagram\.com\/(?:[\w.]+\/)?(p|reels?|tv)\/([\w-]+)/.exec(u))) return {src:`https://www.instagram.com/${m[1]==="reels"?"reel":m[1]}/${m[2]}/embed`, vertical:true, alto:true};
   if((m = /tiktok\.com\/@[\w.-]+\/video\/(\d+)/.exec(u))) return {src:`https://www.tiktok.com/embed/v2/${m[1]}`, vertical:true, alto:true};
+  if(esVideoSubido(u) || /^https:\/\/\S+\.(?:mp4|webm|m4v|mov)(?:[?#]|$)/i.test(u)) return {src:u, archivo:true};
   if(/^https?:\/\/(?:(?:www|m|web)\.)?(?:facebook\.com\/(?:.+\/videos\/|watch|reel\/|share\/[vr]\/)|fb\.watch\/)/i.test(u)) return {src:`https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(u)}&show_text=false`, vertical:/\/reel\/|\/share\/r\//.test(u)};
   return null;
 }
 const videoEmbed = url => videoInfo(url)?.src || "";
-function videosDeFormulario(fd){
+function videosDeFormulario(fd){ /* (sustituida por prepararVideos) */
   const lineas = String(fd.get("videos")||"").split("\n").map(t=>t.trim()).filter(Boolean);
   const malo = lineas.find(l=>!videoEmbed(l));
   if(malo) throw new Error(`No reconozco este enlace de vídeo (valen YouTube, Vimeo, Google Drive, Instagram, TikTok y Facebook): ${malo}`);
@@ -2524,7 +2595,9 @@ function galeriaHTML(fotos, alt=""){
   return `<div class="galeria g${Math.min(fotos.length,3)}">${fotos.map((f,i)=>`<button type="button" class="foto-g" data-accion="verFoto" aria-label="Ampliar la foto ${i+1}"><img src="${esc(f)}" alt="${esc(alt)}" loading="lazy"></button>`).join("")}</div>`;
 }
 function videosHTML(videos){
-  return (videos||[]).map(videoInfo).filter(Boolean).map(v=>`<div class="video${v.vertical?" vertical":""}${v.alto?" alto":""}"><iframe src="${esc(v.src)}" title="Vídeo" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`).join("");
+  return (videos||[]).map(videoInfo).filter(Boolean).map(v=> v.archivo
+    ? `<div class="video archivo"><video src="${esc(v.src)}#t=0.1" controls preload="metadata" playsinline></video></div>`
+    : `<div class="video${v.vertical?" vertical":""}${v.alto?" alto":""}"><iframe src="${esc(v.src)}" title="Vídeo" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`).join("");
 }
 
 /* ---------- Aviso de renovación de la cuota (aparece en diciembre) ---------- */
@@ -2685,15 +2758,15 @@ const FORMS = {
   },
   async actividad(f,fd){
     const id = fd.get("id");
-    const datos = {titulo:fd.get("titulo").trim(), descripcion:fd.get("descripcion").trim(), fecha:fd.get("fecha"), lugar:fd.get("lugar").trim(), aforo:Math.max(0,parseInt(fd.get("aforo"))||0), precioSocio:precio(fd.get("precioSocio")), precioNoSocio:precio(fd.get("precioNoSocio")), videos:videosDeFormulario(fd), imagen:await imagenDeFormulario(fd, S.adm.datos.actividades.find(x=>x.id===id)?.imagen, 1200)};
-    await guardarConGaleria("actividades", "actividad", id, datos, fd, {inscritos:{}, ocupadas:0, ocupadasExternos:0});
+    const datos = {titulo:fd.get("titulo").trim(), descripcion:fd.get("descripcion").trim(), fecha:fd.get("fecha"), lugar:fd.get("lugar").trim(), aforo:Math.max(0,parseInt(fd.get("aforo"))||0), precioSocio:precio(fd.get("precioSocio")), precioNoSocio:precio(fd.get("precioNoSocio")), imagen:await imagenDeFormulario(fd, S.adm.datos.actividades.find(x=>x.id===id)?.imagen, 1200)};
+    await conVideos(f, fd, S.adm.datos.actividades.find(x=>x.id===id)?.videos, "actividades", videos => guardarConGaleria("actividades", "actividad", id, {...datos, videos}, fd, {inscritos:{}, ocupadas:0, ocupadasExternos:0}));
     S.adm.edit=null; toast(id?"Cambios guardados":"Actividad publicada"); refrescar();
   },
   async proyecto(f,fd){
     const id = fd.get("id"), previo = S.adm.datos.proyectos.find(x=>x.id===id);
     const imagen = await imagenDeFormulario(fd, previo?.imagen);
-    const datos = {titulo:fd.get("titulo").trim(), fecha:fd.get("fecha").trim(), descripcion:fd.get("descripcion").trim(), enlace:fd.get("enlace").trim(), videos:videosDeFormulario(fd), imagen};
-    await guardarConGaleria("proyectos", "proyecto", id, datos, fd, {});
+    const datos = {titulo:fd.get("titulo").trim(), fecha:fd.get("fecha").trim(), descripcion:fd.get("descripcion").trim(), enlace:fd.get("enlace").trim(), imagen};
+    await conVideos(f, fd, previo?.videos, "proyectos", videos => guardarConGaleria("proyectos", "proyecto", id, {...datos, videos}, fd, {}));
     S.adm.edit=null; toast(id?"Cambios guardados":"Proyecto publicado"); refrescar();
   },
   async ficha(f,fd){
@@ -2716,8 +2789,8 @@ const FORMS = {
   },
   async sobre(f,fd){
     const previo = S.adm.datos.sobre || {};
-    const datos = {titulo:fd.get("titulo").trim(), texto:fd.get("texto").trim(), videos:videosDeFormulario(fd), imagenes:await fotosDeFormulario(fd, fotosDe(previo)), imagen:"", actualizado:serverTimestamp(), editadoPor:`${S.perfil.nombre} ${S.perfil.apellidos}`.trim()};
-    await setDoc(doc(db,"config","sobre"),datos);
+    const datos = {titulo:fd.get("titulo").trim(), texto:fd.get("texto").trim(), imagenes:await fotosDeFormulario(fd, fotosDe(previo)), imagen:"", actualizado:serverTimestamp(), editadoPor:`${S.perfil.nombre} ${S.perfil.apellidos}`.trim()};
+    await conVideos(f, fd, previo.videos, "sobre", videos => setDoc(doc(db,"config","sobre"), {...datos, videos}));
     toast("Página guardada"); refrescar();
   },
   async junta(f,fd){
@@ -2828,9 +2901,11 @@ const FORMS = {
     const id = fd.get("id");
     const fechaN = String(fd.get("fecha")||"");
     if(!fechaValidaISO(fechaN)) return toast("Escribe una fecha válida para la noticia","error");
-    const datos = {fecha:fechaN, titulo:fd.get("titulo").trim(), categoria:fd.get("categoria"), texto:fd.get("texto").trim(), enlace:fd.get("enlace").trim(), fijada:fd.get("fijada")==="on", videos:videosDeFormulario(fd), imagenes:await fotosDeFormulario(fd, fotosDe(S.adm.datos.noticias.find(x=>x.id===id))), imagen:""};
-    if(id) await updateDoc(doc(db,"noticias",id),datos);
-    else await addDoc(collection(db,"noticias"),{...datos, creado:serverTimestamp()});
+    const datos = {fecha:fechaN, titulo:fd.get("titulo").trim(), categoria:fd.get("categoria"), texto:fd.get("texto").trim(), enlace:fd.get("enlace").trim(), fijada:fd.get("fijada")==="on", imagenes:await fotosDeFormulario(fd, fotosDe(S.adm.datos.noticias.find(x=>x.id===id))), imagen:""};
+    await conVideos(f, fd, S.adm.datos.noticias.find(x=>x.id===id)?.videos, "noticias", async videos => {
+      if(id) await updateDoc(doc(db,"noticias",id), {...datos, videos});
+      else await addDoc(collection(db,"noticias"), {...datos, videos, creado:serverTimestamp()});
+    });
     S.adm.edit=null; toast(id?"Cambios guardados":"Noticia publicada"); refrescar();
   },
   async encuesta(f,fd){
