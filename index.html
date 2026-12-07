@@ -482,7 +482,7 @@ setTimeout(function(){
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile, sendEmailVerification, reload } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile, sendEmailVerification, reload, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, updatePassword } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { initializeFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where, orderBy, limit, runTransaction, writeBatch, serverTimestamp, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ============================================================
@@ -621,6 +621,11 @@ const ERRORES = {
   "auth/weak-password":"La contraseña debe tener al menos 6 caracteres.",
   "auth/too-many-requests":"Demasiados intentos. Prueba de nuevo en unos minutos.",
   "auth/network-request-failed":"No hay conexión. Inténtalo de nuevo.",
+  "auth/invalid-action-code":"El enlace ha caducado o ya se ha usado. Pide otro desde «Ya era socio: activar mi cuenta».",
+  "auth/expired-action-code":"El enlace ha caducado. Pide otro desde «Ya era socio: activar mi cuenta».",
+  "auth/operation-not-allowed":"El acceso con enlace por correo no está activado en Firebase. Avisa a la junta.",
+  "auth/unauthorized-continue-uri":"La dirección de la web no está autorizada en Firebase (Authentication > Configuración > Dominios autorizados). Avisa a la junta.",
+  "auth/requires-recent-login":"Por seguridad, pide un enlace nuevo para poder poner la contraseña.",
   "permission-denied":"No tienes permiso para hacer esto, o las plazas ya están completas.",
 };
 const errMsg = e => ERRORES[e?.code] || e?.message || "Ha ocurrido un error. Inténtalo de nuevo.";
@@ -1016,6 +1021,7 @@ let auth, db;
 if(!S.demo){
   const app = initializeApp(FIREBASE_CONFIG);
   auth = getAuth(app);
+  auth.languageCode = "es";
   db = initializeFirestore(app, {experimentalAutoDetectLongPolling:true});
 }
 
@@ -1431,6 +1437,8 @@ async function vistaActividades(){
    ============================================================ */
 function vistaEntrar(modo){
   const reg = modo==="registro";
+  if(S.user && S.elegirPass) return vistaElegirPass();
+  if(!S.user && modo==="confirmar") return vistaConfirmarEnlace();
   if(S.user && !S.perfil) return vistaSinFicha();
   if(modo==="activar" && !S.demo) return vistaActivar();
   if(S.demo) return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Portal del socio</h1><p class="aviso">Para activar el acceso de socios, pega los datos de Firebase en el archivo firebase-config.js y súbelo junto a index.html.</p></section>`;
@@ -1558,33 +1566,64 @@ function pestanasEntrar(modo){
       <a class="pest" href="#/entrar?registro" ${modo==="registro"?'aria-current="page"':""}>Quiero hacerme socio</a>
     </div>`;
 }
+/* Acceso con enlace: la persona pone su correo, recibe un enlace y, al abrirlo, entra con el
+   correo ya confirmado y elige su contraseña. */
+const K_EMAIL_ENLACE = "petril-email-enlace", K_ELEGIR_PASS = "petril-elegir-pass";
+const leerEmailEnlace = () => { try{ return localStorage.getItem(K_EMAIL_ENLACE)||""; }catch{ return ""; } };
+const guardarEmailEnlace = e => { try{ e ? localStorage.setItem(K_EMAIL_ENLACE, e) : localStorage.removeItem(K_EMAIL_ENLACE); }catch{} };
+function marcarElegirPass(v){ S.elegirPass = !!v; try{ v ? sessionStorage.setItem(K_ELEGIR_PASS,"1") : sessionStorage.removeItem(K_ELEGIR_PASS); }catch{} }
+const ajustesEnlace = () => ({url: baseWeb().href + "?acceso=enlace", handleCodeInApp:true});
+async function enviarEnlace(email){
+  await sendSignInLinkToEmail(auth, email, ajustesEnlace());
+  guardarEmailEnlace(email); S.enlaceEnviado = email;
+}
+async function completarEnlace(email){
+  const href = location.href, base = baseWeb().pathname;
+  marcarElegirPass(true);
+  history.replaceState(null, "", base + "#/cuenta");
+  try{ await signInWithEmailLink(auth, email, href); guardarEmailEnlace(""); S.pideEmailEnlace = false; S.errorEnlace = ""; }
+  catch(e){
+    console.error(e); marcarElegirPass(false);
+    S.errorEnlace = e?.code==="auth/invalid-email" ? "Ese correo no es al que enviamos el enlace. Escríbelo igual o pide un enlace nuevo." : errMsg(e);
+    history.replaceState(null, "", base + (e?.code==="auth/invalid-email" ? href.slice(href.indexOf("?")).split("#")[0] + "#/entrar?confirmar" : "#/entrar?activar"));
+    S.pideEmailEnlace = e?.code==="auth/invalid-email";
+  }
+}
 function vistaActivar(){
+  const err = S.errorEnlace ? `<div class="error-caja" style="margin-bottom:20px">${esc(S.errorEnlace)}</div>` : "";
+  if(S.enlaceEnviado) return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Revisa tu correo</h1>
+    ${pestanasEntrar("activar")}
+    <p class="aviso">Te hemos enviado un correo a <strong>${esc(S.enlaceEnviado)}</strong> con un enlace. Ábrelo y pulsa el enlace: entrarás en la web con tu correo ya confirmado y podrás elegir tu contraseña.</p>
+    <p class="suave">Mejor ábrelo en este mismo móvil u ordenador. Si no lo ves en unos minutos, mira en la carpeta de correo no deseado o promociones.</p>
+    <div class="btns"><button class="btn sec" data-accion="reenviarEnlace">Volver a enviar el correo</button><button class="enlace-btn" data-accion="otroCorreoEnlace">Usar otro correo</button></div></section>`;
   return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Activa tu cuenta</h1>
     ${pestanasEntrar("activar")}
-    <p>Si ya eras socio de la asociación, no hace falta que rellenes el alta. Crea aquí tu acceso con <strong>el mismo correo que diste a la asociación</strong>.</p>
-    <p class="suave">Te enviaremos un correo para confirmar que es tuyo y después te mostraremos tu ficha de socio, con tu número y tu antigüedad. Si compartes el correo con tu familia, podrás elegir quién eres.</p>
+    ${err}
+    <p>Si ya eras socio de la asociación, no hace falta que rellenes el alta. Escribe <strong>el mismo correo que diste a la asociación</strong> y te enviaremos un enlace.</p>
+    <p class="suave">Al abrir el enlace, elegirás tu contraseña y verás tu ficha de socio, con tu número y tu antigüedad. Si compartes el correo con tu familia, podrás elegir quién eres.</p>
     <form class="formu" data-form="activar">
       <div class="campo"><label for="act-email">Correo electrónico</label><input id="act-email" name="email" type="email" required autocomplete="email"></div>
-      <div class="campo"><label for="act-pass">Elige una contraseña</label><input id="act-pass" name="pass" type="password" required minlength="6" autocomplete="new-password"><small>Mínimo 6 caracteres.</small></div>
-      <div><button class="btn" type="submit">Crear mi acceso</button></div>
+      <div><button class="btn" type="submit">Enviarme el enlace</button></div>
     </form>
-    <p class="suave" style="margin-top:28px">¿Ya creaste tu acceso antes? <a href="#/entrar">Entra con tu correo y tu contraseña</a>.</p></section>`;
+    <p class="suave" style="margin-top:28px">¿Ya tienes contraseña? <a href="#/entrar">Entra con tu correo y tu contraseña</a>. ¿La has olvidado? Pide aquí el enlace y podrás poner una nueva.</p></section>`;
 }
-async function vistaSinFicha(){
-  const u = S.user, email = correoMin(u.email);
-  if(S.verFichaNueva) return vistaFicha().replace('<p class="aviso">Tu cuenta ya existe, pero falta tu ficha de socio. Rellena estos datos y la junta revisará tu solicitud.</p>', `<p class="aviso">Rellena tus datos para hacerte socio. La junta revisará tu solicitud. <button class="enlace-btn" data-accion="volverVincular">Volver</button></p>`);
-  /* Si confirmó el correo en otra pestaña, se actualiza aquí sin que tenga que pulsar nada */
-  if(!u.emailVerified){ try{ await reload(u); if(u.emailVerified) await u.getIdToken(true); }catch(e){ console.error(e); } }
-  let pet = null;
-  try{ const sn = await getDoc(doc(db,"vinculos",u.uid)); pet = sn.exists() ? sn.data() : null; }catch(e){ console.error(e); }
-  if(!pet && !u.emailVerified) return vistaConfirmarCorreo(email);
-  const {fichas, fallo} = await buscarFichasPorCorreo(email);
-  if(pet) return vistaPeticionVinculo(pet, fichas);
-  const libres = fichas.filter(x=>!x.uid && x.estado!=="pendiente").sort((a,b)=>(a.numero||1e9)-(b.numero||1e9));
-  if(!libres.length && fallo && !S.vincNoSoy) return vistaErrorBusqueda();
-  if(!libres.length || S.vincNoSoy) return vistaSinCoincidencias(email, S.vincNoSoy);
-  S.vinc = {fichas:libres};
-  return vistaElegirFicha(libres, email);
+function vistaConfirmarEnlace(){
+  return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Confirma tu correo</h1>
+    ${S.errorEnlace ? `<div class="error-caja" style="margin-bottom:20px">${esc(S.errorEnlace)}</div>` : ""}
+    <p>Has abierto el enlace en un dispositivo distinto del que lo pidió. Por seguridad, escribe otra vez tu correo.</p>
+    <form class="formu" data-form="confirmarEnlace">
+      <div class="campo"><label for="cf-email">Correo electrónico</label><input id="cf-email" name="email" type="email" required autocomplete="email"></div>
+      <div><button class="btn" type="submit">Continuar</button></div>
+    </form></section>`;
+}
+function vistaElegirPass(){
+  return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Elige tu contraseña</h1>
+    <p class="aviso">Tu correo <strong>${esc(S.user?.email||"")}</strong> está confirmado. Elige una contraseña para entrar las próximas veces.</p>
+    <form class="formu" data-form="elegirPass">
+      <div class="campo"><label for="np-1">Contraseña</label><input id="np-1" name="pass" type="password" required minlength="6" autocomplete="new-password"><small>Mínimo 6 caracteres.</small></div>
+      <div class="campo"><label for="np-2">Repite la contraseña</label><input id="np-2" name="pass2" type="password" required minlength="6" autocomplete="new-password"></div>
+      <div><button class="btn" type="submit">Guardar la contraseña</button></div>
+    </form></section>`;
 }
 /* Busca las fichas de un correo por dos caminos: el índice "correos" (lo mantiene la junta
    al abrir el panel) y una consulta directa. Basta con que funcione uno de los dos. */
@@ -1784,6 +1823,7 @@ async function vistaApuntar(q){
 }
 async function vistaCuenta(q){
   if(!S.user) return avisoAcceso("Entra con tu cuenta para ver esta página.");
+  if(S.elegirPass) return vistaElegirPass();
   if(!S.perfil) return vistaSinFicha();
   const todas = await leerProximas();
   const act = todas.filter(a=>misAsistentes(a).length);
@@ -2491,6 +2531,8 @@ const ACCIONES = {
   reintentar(){ return refrescar(); },
   editarCuenta(id){ S.editarCuenta = {...(S.editarCuenta||{}), [id]:true}; return pintar(); },
   cancelarEdicion(id){ S.editarCuenta = {...(S.editarCuenta||{}), [id]:false}; return pintar(); },
+  async reenviarEnlace(){ if(S.enlaceEnviado){ await enviarEnlace(S.enlaceEnviado); toast("Te lo hemos enviado de nuevo"); } },
+  otroCorreoEnlace(){ S.enlaceEnviado = ""; return pintar(); },
   verAviso(){ S.adm.verAviso = true; return pintar(); },
   async enviarWhatsapp(id){
     const g = avisoGrupos().find(x=>x.contacto.id===id); if(!g || !g.contacto.movil) return;
@@ -2963,17 +3005,22 @@ const FORMS = {
   },
   async activar(f,fd){
     const email = correoMin(fd.get("email"));
-    S.registrando = true;
-    try{
-      const cred = await createUserWithEmailAndPassword(auth, email, fd.get("pass"));
-      try{ await sendEmailVerification(cred.user); }catch(e){ console.error(e); }
-      S.user = cred.user; S.perfil = null; S.priv = null; S.deps = [];
-    } catch(e){
-      if(e && e.code==="auth/email-already-in-use") throw new Error("Ya hay una cuenta con ese correo. Entra con tu contraseña o pulsa «He olvidado mi contraseña».");
-      throw e;
-    } finally { S.registrando = false; }
-    toast("Acceso creado. Revisa tu correo para confirmarlo.");
-    location.hash = "#/cuenta"; await ruta();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast("Escribe un correo válido","error");
+    S.errorEnlace = "";
+    await enviarEnlace(email);
+    toast("Te hemos enviado el enlace por correo"); return pintar();
+  },
+  async confirmarEnlace(f,fd){
+    await completarEnlace(correoMin(fd.get("email")));
+    if(S.errorEnlace) return refrescar();
+  },
+  async elegirPass(f,fd){
+    const a = String(fd.get("pass")||""), b = String(fd.get("pass2")||"");
+    if(a.length<6) return toast("La contraseña debe tener al menos 6 caracteres","error");
+    if(a!==b) return toast("Las dos contraseñas no coinciden","error");
+    await updatePassword(S.user, a);
+    marcarElegirPass(false); toast("Contraseña guardada. A partir de ahora entra con tu correo y esta contraseña.");
+    location.hash = "#/cuenta"; return refrescar();
   },
   async vincularFicha(f,fd){
     const soy = fd.get("soy"); if(!soy) throw new Error("Elige quién eres.");
@@ -3241,11 +3288,11 @@ async function ruta(modo="fresco"){
   const indicador = setTimeout(()=>{ if(tk===S.tk) document.documentElement.classList.add("cargando"); }, 120);
   const [r, query] = (location.hash.replace(/^#\/?/,"")||"inicio").split("?");
   const key = r || "inicio";
-  if(key==="entrar" && S.user && S.perfil){ const pend = leerPendiente(); ponerPendiente(""); location.hash = pend ? `#/cuenta?apuntar=${encodeURIComponent(pend)}` : "#/actividades"; return; }
+  if(key==="entrar" && S.user && S.perfil && !S.elegirPass){ const pend = leerPendiente(); ponerPendiente(""); location.hash = pend ? `#/cuenta?apuntar=${encodeURIComponent(pend)}` : "#/actividades"; return; }
   document.title = S.ajustes.nombre;
   let html;
   try{
-    html = await conTiempo(({inicio:vistaInicio, proyectos:vistaProyectos, sobre:vistaSobre, noticias:vistaNoticias, junta:vistaJunta, actividades:vistaActividades, encuestas:vistaEncuestas, cuenta:()=>vistaCuenta(query), apuntar:()=>vistaApuntar(query), admin:vistaAdmin, entrar:()=>vistaEntrar(query==="registro"?"registro":(query==="activar"?"activar":"entrar"))}[key] || vistaInicio)(), 25000);
+    html = await conTiempo(({inicio:vistaInicio, proyectos:vistaProyectos, sobre:vistaSobre, noticias:vistaNoticias, junta:vistaJunta, actividades:vistaActividades, encuestas:vistaEncuestas, cuenta:()=>vistaCuenta(query), apuntar:()=>vistaApuntar(query), admin:vistaAdmin, entrar:()=>vistaEntrar(["registro","activar","confirmar"].includes(query) ? query : "entrar")}[key] || vistaInicio)(), 25000);
   }catch(err){
     console.error(err);
     const lento = err?.code==="timeout" || err?.code==="unavailable" || err?.code==="deadline-exceeded";
@@ -3268,9 +3315,18 @@ window.addEventListener("hashchange", () => { S.apuntar = null; S.editarCuenta =
 (async function init(){
   const pAjustes = conTiempo(cargarAjustes(), 8000).catch(e=>console.error(e));
   if(S.demo){ await pAjustes; await ruta(); return; }
+  try{ S.elegirPass = sessionStorage.getItem(K_ELEGIR_PASS)==="1"; }catch{}
+  let conEnlace = false;
+  try{ conEnlace = isSignInWithEmailLink(auth, location.href); }catch(e){ console.error(e); }
+  if(conEnlace){
+    const email = leerEmailEnlace();
+    if(email) await completarEnlace(email);
+    else { S.pideEmailEnlace = true; location.hash = "#/entrar?confirmar"; }
+  }
   onAuthStateChanged(auth, async u=>{
     if(S.registrando) return;
     S.user = u; S.perfil = null; S.editarCuenta = {};
+    if(!u) marcarElegirPass(false);
     S.deps = []; S.priv = null; S.verFichaNueva = false; S.vincNoSoy = false; S.vinc = null;
     try{
       if(u){
