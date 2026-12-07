@@ -1753,11 +1753,13 @@ async function vincularCuenta(uid, fichaId, familia, emailCuenta){
   }catch(e){ console.error(e); toast("La cuenta está vinculada, pero no se han podido pasar sus inscripciones a actividades. Revísalas.","error"); }
 }
 async function normalizarCorreos(socios){
-  for(const x of socios){
-    if(x.email && x.email!==correoMin(x.email)){
-      try{ await updateDoc(doc(db,"socios",x.id), {email:correoMin(x.email)}); x.email = correoMin(x.email); }catch(e){ console.error(e); }
-    }
+  const malos = socios.filter(x=>x.email && x.email!==correoMin(x.email));
+  for(let i=0;i<malos.length;i+=400){
+    const lote = writeBatch(db);
+    malos.slice(i,i+400).forEach(x=>{ x.email = correoMin(x.email); lote.update(doc(db,"socios",x.id), {email:x.email}); });
+    try{ await lote.commit(); }catch(e){ console.error(e); }
   }
+  if(malos.length) delete CACHE.socios;
 }
 
 /* Índice correo -> fichas sin cuenta, para que "Ya era socio: activar mi cuenta" encuentre la ficha.
@@ -1957,17 +1959,28 @@ const PESTANAS = [["socios","Socios"],["noticias","Noticias"],["actividades","Ac
 async function vistaAdmin(){
   if(!esAdmin()) return avisoAcceso("Esta zona es solo para la junta directiva.");
   const D = S.adm.datos, tab = S.adm.tab;
-  D.socios = await leer("socios");
-  try{ D.vinculos = await leer("vinculos"); }catch(e){ console.error(e); D.vinculos = []; }
-  await normalizarCorreos(D.socios);
-  if(Date.now()-(S.ultimaSyncCorreos||0) > 300000){ S.ultimaSyncCorreos = Date.now(); await sincronizarCorreos(D.socios); }
-  if(tab==="actividades") D.actividades = await leer("actividades");
-  if(tab==="proyectos") D.proyectos = await leer("proyectos");
-  if(tab==="encuestas") D.encuestas = await leer("encuestas");
-  if(tab==="noticias") D.noticias = await leerNoticias();
-  if(tab==="junta") D.junta = await leer("junta");
-  if(tab==="sobre") D.sobre = await cargarSobre();
-  if(tab==="web"){ try{ await cargarCfgVideos(true); }catch(e){ console.error(e); S.cfgVideos = {}; } }
+  /* Todo se descarga a la vez, no una cosa detrás de otra */
+  const extra = {
+    actividades: async () => { D.actividades = await leer("actividades"); },
+    proyectos: async () => { D.proyectos = await leer("proyectos"); },
+    encuestas: async () => { D.encuestas = await leer("encuestas"); },
+    noticias: async () => { D.noticias = await leerNoticias(); },
+    junta: async () => { D.junta = await leer("junta"); },
+    sobre: async () => { D.sobre = await cargarSobre(); },
+    web: async () => { try{ await cargarCfgVideos(true); }catch(e){ console.error(e); S.cfgVideos = {}; } }
+  }[tab];
+  const [socios, vinculos] = await Promise.all([
+    leer("socios"),
+    leer("vinculos").catch(e=>{ console.error(e); return []; }),
+    extra ? extra() : null
+  ]);
+  D.socios = socios; D.vinculos = vinculos;
+  /* El mantenimiento de los correos se hace en segundo plano, sin hacer esperar */
+  if(Date.now()-(S.ultimaSyncCorreos||0) > 300000){
+    S.ultimaSyncCorreos = Date.now();
+    const copia = socios.map(x=>({...x}));
+    setTimeout(async ()=>{ try{ await normalizarCorreos(copia); await sincronizarCorreos(copia); }catch(e){ console.error(e); } }, 1500);
+  }
   const pend = D.socios.filter(u=>u.estado==="pendiente").length + (D.vinculos||[]).length;
   const cuerpo = {socios:admSocios, noticias:admNoticias, actividades:admActividades, proyectos:admProyectos, junta:admJunta, sobre:admSobre, encuestas:admEncuestas, web:admWeb}[tab]();
   return `<section class="contenedor pagina"><h1 class="h-pag">Panel de la junta</h1>
@@ -3290,6 +3303,12 @@ async function ruta(modo="fresco"){
   const key = r || "inicio";
   if(key==="entrar" && S.user && S.perfil && !S.elegirPass){ const pend = leerPendiente(); ponerPendiente(""); location.hash = pend ? `#/cuenta?apuntar=${encodeURIComponent(pend)}` : "#/actividades"; return; }
   document.title = S.ajustes.nombre;
+  const previo = setTimeout(()=>{
+    if(tk===S.tk && S.rutaPrev!==key){
+      $("#app").innerHTML = shell(`<section class="contenedor pagina"><div class="arranque" style="min-height:40vh"><span class="rueda" aria-hidden="true"></span><p>Cargando…</p></div></section>`, key);
+      window.scrollTo(0,0);
+    }
+  }, 200);
   let html;
   try{
     html = await conTiempo(({inicio:vistaInicio, proyectos:vistaProyectos, sobre:vistaSobre, noticias:vistaNoticias, junta:vistaJunta, actividades:vistaActividades, encuestas:vistaEncuestas, cuenta:()=>vistaCuenta(query), apuntar:()=>vistaApuntar(query), admin:vistaAdmin, entrar:()=>vistaEntrar(["registro","activar","confirmar"].includes(query) ? query : "entrar")}[key] || vistaInicio)(), 25000);
@@ -3299,6 +3318,7 @@ async function ruta(modo="fresco"){
     html = `<section class="contenedor pagina"><div class="error-caja"><strong>${lento ? "La conexión está tardando demasiado." : "No se han podido cargar los datos."}</strong><br>${lento ? "Comprueba tu conexión a internet. Si usas un bloqueador de anuncios, prueba a desactivarlo en esta web." : `${esc(errMsg(err))}<br>Si el problema sigue, avisa a la junta.`}</div>
       <p style="margin-top:20px"><button class="btn" data-accion="reintentar">Volver a intentarlo</button></p></section>`;
   }
+  clearTimeout(previo);
   if(tk !== S.tk) return;
   clearTimeout(indicador); document.documentElement.classList.remove("cargando");
   S.modoCarga = "fresco"; S.enCurso = null;
