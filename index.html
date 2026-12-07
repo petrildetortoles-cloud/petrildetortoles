@@ -446,6 +446,15 @@ html[data-modo="oscuro"] .tabla-socios thead th{color:var(--papel)}
   .campo input,.campo select,.campo textarea{min-height:46px}
 }
 
+/* Estadísticas, QR y caja para apuntarse */
+.tabla-est th,.tabla-est td{text-align:center}
+.tabla-est th[scope=row]{text-align:left}
+.tabla-est tr.tot td,.tabla-est tr.tot th{font-weight:700;border-top:2px solid var(--tinta)}
+.est-resumen{margin:0 0 12px}
+.qr-panel{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.qr-img{width:180px;height:180px;image-rendering:pixelated;background:#fff;border:1px solid var(--linea);flex:none}
+.caja-apuntar{border:3px solid var(--sol);border-radius:12px;padding:20px 22px;margin:0 0 32px}
+.caja-apuntar .fila{border-bottom:0}
 /* Indicador de carga: aparece arriba mientras se descargan datos */
 html.cargando,html.cargando *{cursor:progress}
 html.cargando body::before{content:"";position:fixed;top:0;left:0;z-index:200;height:4px;width:40%;background:var(--sol);animation:barra-carga 1s ease-in-out infinite}
@@ -462,7 +471,7 @@ html.cargando body::before{content:"";position:fixed;top:0;left:0;z-index:200;he
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, updateProfile, sendEmailVerification, reload } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where, runTransaction, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where, runTransaction, writeBatch, serverTimestamp, Timestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ============================================================
    1) CONEXIÓN CON FIREBASE
@@ -920,11 +929,38 @@ function filasApuntados(a){
     for(const id of ids){
       const x = usuarios[id] || {}, cat = categoriaDe(x), nr = sinRenovar(x);
       const socio = usuarios[id] ? precioDeSocio(x) : precioDeSocio(cab), precio = socio ? a.precioSocio : a.precioNoSocio;
-      filas.push({numero:x.numero ?? "", nombre:x.nombre || "Persona eliminada", apellidos:x.apellidos || "", tipo:socio?"Socio":(nr?"Socio sin renovar":"No socio"), grupo:socio ? (cat==="sin" ? "adulto" : cat) : (nr ? "sinrenovar" : "nosocio"), categoria:NOMBRE_CATEGORIA[cat], familia:id!==hid && cab.nombre ? `nº ${cab.numero||"?"} ${cab.nombre} ${cab.apellidos||""}`.trim() : "", movil:x.movil || cab.movil || "", importe:typeof precio==="number" ? precio : ""});
+      filas.push({clase: socio ? "socio" : (nr ? "sinrenovar" : "nosocio"), tramo: cat, numero:x.numero ?? "", nombre:x.nombre || "Persona eliminada", apellidos:x.apellidos || "", tipo:socio?"Socio":(nr?"Socio sin renovar":"No socio"), grupo:socio ? (cat==="sin" ? "adulto" : cat) : (nr ? "sinrenovar" : "nosocio"), categoria:NOMBRE_CATEGORIA[cat], familia:id!==hid && cab.nombre ? `nº ${cab.numero||"?"} ${cab.nombre} ${cab.apellidos||""}`.trim() : "", movil:x.movil || cab.movil || "", importe:typeof precio==="number" ? precio : ""});
     }
   }
-  for(const e of ext) filas.push({numero:"", nombre:e.nombre||"", apellidos:e.apellidos||"", tipo:"No socio", grupo:"nosocio", categoria:"Sin indicar", familia:"", movil:e.telefono||"", importe:typeof a.precioNoSocio==="number" ? a.precioNoSocio : ""});
+  for(const e of ext) filas.push({clase:"nosocio", tramo:e.tramo||"sin", numero:"", nombre:e.nombre||"", apellidos:e.apellidos||"", tipo:"No socio", grupo:"nosocio", categoria:e.tramo ? NOMBRE_CATEGORIA[e.tramo] : "Sin indicar", familia:"", movil:e.telefono||"", importe:typeof a.precioNoSocio==="number" ? a.precioNoSocio : ""});
   return filas.sort((p,q)=>String(p.apellidos).localeCompare(String(q.apellidos),"es") || String(p.nombre).localeCompare(String(q.nombre),"es"));
+}
+const CLASES_EST = [["socio","Socios"],["sinrenovar","Socios sin renovar"],["nosocio","No socios"]];
+const TRAMOS_EST = [["adulto","Adultos (18 o más)"],["joven","De 12 a 17 años"],["infantil","Menores de 12"],["sin","Edad sin indicar"]];
+function estadisticas(a){
+  const P = filasApuntados(a);
+  const n = (cl, tr) => P.filter(p=>(!cl || p.clase===cl) && (!tr || p.tramo===tr)).length;
+  const imp = cl => P.filter(p=>!cl || p.clase===cl).reduce((t,p)=>t+(typeof p.importe==="number" ? p.importe : 0), 0);
+  return {P, n, imp, hayImp: P.some(p=>typeof p.importe==="number"),
+    clases: CLASES_EST.filter(([k])=>k!=="sinrenovar" || n(k)), tramos: TRAMOS_EST.filter(([k])=>k!=="sin" || n(null,k)),
+    menores: n(null,"joven") + n(null,"infantil")};
+}
+function estadisticasHTML(a){
+  const E = estadisticas(a), c = cierreDe(a), cerrado = plazoCerrado(a), total = E.P.length;
+  const estado = cerrado ? `<span class="chip">Inscripción cerrada${c ? ` el ${fechaLarga(c)}` : ""}</span>` : `<span class="chip pend">Inscripción abierta${c ? ` hasta el ${fechaLarga(c)}` : ""}: los datos aún pueden cambiar</span>`;
+  if(!total) return `<p style="margin:0 0 8px">${estado}</p><p>Nadie se ha apuntado.</p>`;
+  const pc = x => total ? Math.round(x/total*100) : 0;
+  const barra = (t, x) => `<div class="res"><div class="res-t"><span>${t}</span><span>${x} (${pc(x)}%)</span></div><div class="barra"><i style="width:${pc(x)}%"></i></div></div>`;
+  const tabla = `<div class="tabla-scroll"><table class="tabla-imp tabla-est"><thead><tr><th></th>${E.clases.map(([,t])=>`<th>${t}</th>`).join("")}<th>Total</th></tr></thead><tbody>
+    ${E.tramos.map(([k,t])=>`<tr><th scope="row">${t}</th>${E.clases.map(([cl])=>`<td>${E.n(cl,k)}</td>`).join("")}<td><strong>${E.n(null,k)}</strong></td></tr>`).join("")}
+    <tr class="tot"><th scope="row">Total</th>${E.clases.map(([cl])=>`<td>${E.n(cl)}</td>`).join("")}<td>${total}</td></tr>
+    ${E.hayImp ? `<tr><th scope="row">Importe previsto</th>${E.clases.map(([cl])=>`<td>${eur(E.imp(cl))}</td>`).join("")}<td>${eur(E.imp())}</td></tr>` : ""}
+  </tbody></table></div>`;
+  return `<p style="margin:0 0 8px">${estado}</p>
+    <p class="est-resumen"><strong>${total}</strong> ${total===1?"persona apuntada":"personas apuntadas"}: <strong>${E.n("socio")}</strong> socios${E.n("sinrenovar")?`, <strong>${E.n("sinrenovar")}</strong> socios sin renovar`:""}, <strong>${E.n("nosocio")}</strong> no socios y <strong>${E.menores}</strong> menores de edad.</p>
+    ${barra("Socios", E.n("socio"))}${E.n("sinrenovar") ? barra("Socios sin renovar", E.n("sinrenovar")) : ""}${barra("No socios", E.n("nosocio"))}${barra("Menores de edad", E.menores)}
+    ${tabla}
+    ${E.n(null,"sin") ? `<p class="meta">«Edad sin indicar»: socios sin fecha de nacimiento en su ficha, o no socios apuntados antes de que se pidiera la edad.</p>` : ""}`;
 }
 function exportarApuntados(a){
   const personas = filasApuntados(a);
@@ -940,8 +976,14 @@ function exportarApuntados(a){
     resumen.push([etiqueta, l.length, l.some(p=>typeof p.importe==="number") ? imp : ""]);
   }
   resumen.push(["TOTAL", total, hayImporte ? importe : ""], ["","",""], ["Actividad", a.titulo||"", ""], ["Fecha", a.fecha ? fechaLarga(new Date(a.fecha)) : "", ""], ["Lugar", a.lugar||"", ""]);
-  if(personas.some(p=>p.categoria==="Sin indicar")) resumen.push(["Nota","De los no socios no se pide la edad, por eso su categoría figura como «Sin indicar».",""]);
+  if(personas.some(p=>p.categoria==="Sin indicar")) resumen.push(["Nota","Algunos no socios se apuntaron antes de que se pidiera la edad: su categoría figura como «Sin indicar».",""]);
   const hojas = [{nombre:"Resumen", cabeceras:["Grupo","Personas","Importe a cobrar (€)"], filas:resumen, anchos:[34,50,22], sinFiltro:true}];
+  const E = estadisticas(a), vacias = E.clases.map(()=>"");
+  const filasEst = E.tramos.map(([k,t])=>[t, ...E.clases.map(([c])=>E.n(c,k)), E.n(null,k)]);
+  filasEst.push(["TOTAL", ...E.clases.map(([c])=>E.n(c)), E.P.length], ["Menores de edad (de 12 a 17 y menores de 12)", ...vacias, E.menores]);
+  if(E.hayImp) filasEst.push(["Importe previsto (€)", ...E.clases.map(([c])=>E.imp(c)), E.imp()]);
+  filasEst.push(["", ...vacias, ""], ["Inscripción", plazoCerrado(a) ? "Cerrada" : "Abierta", ...vacias.slice(1), ""], ["Cierre de inscripciones", cierreDe(a) ? fechaLarga(cierreDe(a)) : "", ...vacias.slice(1), ""]);
+  hojas.push({nombre:"Estadísticas", cabeceras:["", ...E.clases.map(([,t])=>t), "Total"], filas:filasEst, anchos:[46, ...E.clases.map(()=>18), 12], sinFiltro:true});
   for(const [nombre, clave] of defs){ const l = personas.filter(p=>p.grupo===clave); if(l.length) hojas.push({nombre, cabeceras:cab, filas:l.map(fila), anchos}); }
   const limpio = String(a.titulo||"actividad").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-zA-Z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40);
   descargarXlsx(`apuntados-${limpio}-${String(a.fecha||"").slice(0,10)}.xlsx`, crearLibro(hojas));
@@ -956,7 +998,7 @@ const S = {
   demo: DEMO_ON, user:null, perfil:null, ajustes:{...AJUSTES_POR_DEFECTO, redes:{...AJUSTES_POR_DEFECTO.redes}},
   tk:0, rutaPrev:"", registrando:false, apuntar:null, deps:[], priv:null,
   galerias:{}, galAbierta:{},
-  adm:{ tab:"socios", edit:null, abierto:{}, recuentos:{}, datos:{}, externos:{}, privado:{}, abiertoSocio:{}, ordenSocios:null, busqueda:"" }
+  adm:{ tab:"socios", edit:null, abierto:{}, recuentos:{}, datos:{}, externos:{}, privado:{}, abiertoSocio:{}, ordenSocios:null, busqueda:"", stats:{}, qr:{} }
 };
 let auth, db;
 if(!S.demo){
@@ -1123,8 +1165,16 @@ function precioHTML(a){
   return (partes.length ? `<p class="meta"><strong>${partes.join(", ")}</strong></p>` : "") + aviso;
 }
 const ocupacion = a => (a.ocupadas||0) + (a.ocupadasExternos||0);
+/* Plazo de inscripción: hasta el cierre que ponga la junta o, si no hay, hasta que empieza la actividad */
+const cierreDe = a => { const c = a?.cierre ? new Date(a.cierre) : (a?.fecha ? new Date(a.fecha) : null); return c && !isNaN(c) ? c : null; };
+const plazoCerrado = a => { const c = cierreDe(a); return !!c && Date.now() >= c.getTime(); };
+/* Actividad pendiente de apuntarse tras entrar (cuando se llega desde el QR) */
+const PEND_AP = "petril-apuntar";
+const leerPendiente = () => { try{ return sessionStorage.getItem(PEND_AP)||""; }catch{ return ""; } };
+const ponerPendiente = id => { try{ id ? sessionStorage.setItem(PEND_AP, id) : sessionStorage.removeItem(PEND_AP); }catch{} };
 const misAsistentes = a => (S.user && a.inscritos?.[S.user.uid]) || [];
 function botonActividad(a){
+  if(plazoCerrado(a)) return `<span class="chip">Inscripción cerrada</span>`;
   const lleno = a.aforo>0 && ocupacion(a)>=a.aforo;
   if(esSocio()){
     if(S.perfil.titularId) return `<span class="chip">Te apunta tu titular</span>`;
@@ -1159,7 +1209,10 @@ function panelApuntar(a){
       <div class="campo"><label for="exn-${a.id}">Nombre</label><input id="exn-${a.id}" name="nombre" required maxlength="60" autocomplete="given-name"></div>
       <div class="campo"><label for="exa-${a.id}">Apellidos</label><input id="exa-${a.id}" name="apellidos" required maxlength="100" autocomplete="family-name"></div>
     </div>
-    <div class="campo"><label for="ext-${a.id}">Teléfono (opcional)</label><input id="ext-${a.id}" name="telefono" type="tel" maxlength="25" autocomplete="tel"></div>
+    <div class="fila-campos">
+      <div class="campo"><label for="exe-${a.id}">Edad</label><select id="exe-${a.id}" name="tramo" required><option value="">Elige una opción</option><option value="adulto">18 años o más</option><option value="joven">De 12 a 17 años</option><option value="infantil">Menor de 12 años</option></select></div>
+      <div class="campo"><label for="ext-${a.id}">Teléfono (opcional)</label><input id="ext-${a.id}" name="telefono" type="tel" maxlength="25" autocomplete="tel"></div>
+    </div>
     <div class="btns"><button class="btn" type="submit">Apuntarme</button><button type="button" class="enlace-btn" data-accion="cerrarApuntar">Cancelar</button></div>
   </form>`;
 }
@@ -1173,9 +1226,9 @@ function filaActividad(a){
     <div class="f-fecha"><div class="f-dia">${d.getDate()}</div><div class="f-mes">${MESES[d.getMonth()]} ${d.getFullYear()}</div>${a.imagen?`<img class="a-img" src="${esc(a.imagen)}" alt="Cartel de ${esc(a.titulo)}" loading="lazy">`:""}</div>
     <div><h3>${esc(a.titulo)}${yo}</h3>
       ${a.descripcion?`<p>${esc(a.descripcion)}</p>`:""}
-      <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}</p>${precioHTML(a)}${plazas}${extrasHTML("actividad", a)}</div>
+      <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}</p>${a.cierre && !plazoCerrado(a) ? `<p class="meta">Inscripciones hasta el ${fechaLarga(new Date(a.cierre))}</p>` : ""}${precioHTML(a)}${plazas}${extrasHTML("actividad", a)}</div>
     <div class="f-accion">${botonActividad(a)}</div>
-    ${S.apuntar?.id===a.id ? panelApuntar(a) : ""}
+    ${S.apuntar?.id===a.id && !plazoCerrado(a) ? panelApuntar(a) : ""}
   </article>`;
 }
 function tarjetaCartel(a){
@@ -1188,7 +1241,7 @@ function tarjetaCartel(a){
     <div class="cartel-cuerpo"><h3>${esc(a.titulo)}</h3>
       <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}${plazas?`. ${plazas}`:""}</p>${precioHTML(a)}
       <div class="cartel-acc">${botonActividad(a)}</div>
-      ${S.apuntar?.id===a.id ? panelApuntar(a) : ""}</div></article>`;
+      ${S.apuntar?.id===a.id && !plazoCerrado(a) ? panelApuntar(a) : ""}</div></article>`;
 }
 function tarjetaProyecto(p,i,completo=false){
   const img = p.imagen ? `<img src="${esc(p.imagen)}" alt="${esc(p.titulo)}" loading="lazy">` : `<div class="ph ph${i%3}" aria-hidden="true">${esc((p.titulo||"?").trim().charAt(0).toUpperCase())}</div>`;
@@ -1342,6 +1395,7 @@ function vistaEntrar(modo){
   return `<section class="contenedor pagina estrecho">
     <h1 class="h-pag">${reg?"Hazte socio":"Portal del socio"}</h1>
     ${pestanasEntrar(reg?"registro":"entrar")}
+    ${!reg && leerPendiente() ? `<p class="aviso">Entra con tu correo y tu contraseña y te llevaremos directamente a la actividad para apuntarte.</p>` : ""}
     ${reg?`<p class="aviso">¿Ya eras socio de la asociación? No rellenes este formulario: <a href="#/entrar?activar">activa tu cuenta</a> con el correo que diste a la asociación.</p>`:""}
     ${reg?`<p class="suave">Crea tu cuenta y la junta revisará tu solicitud. El alta se completa cuando se recibe la cuota anual. Una vez aprobada, tendrás el precio de socio, podrás apuntarte desde tu portal y votar en las encuestas.</p>`:""}
     <form class="formu" data-form="${reg?"registro":"entrar"}">
@@ -1674,10 +1728,27 @@ function fichaSocio(p){
   filas.splice(1, 0, ...nacFilas);
   return `<dl class="ficha">${filas.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 }
-async function vistaCuenta(){
+async function vistaApuntar(q){
+  const id = new URLSearchParams(q||"").get("id") || "";
+  const a = id ? (await leer("actividades")).find(x=>x.id===id) : null;
+  if(!a) return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Apúntate</h1>${vacio("No encontramos esa actividad","Puede que se haya eliminado.")}<p style="margin-top:24px"><a class="btn" href="#/actividades">Ver actividades</a></p></section>`;
+  if(S.user && S.perfil){ ponerPendiente(""); location.replace(`#/cuenta?apuntar=${encodeURIComponent(id)}`); return ""; }
+  if(!plazoCerrado(a) && S.apuntar?.id!==a.id) S.apuntar = {id:a.id, paso: S.user ? "form" : "elegir"};
+  return `<section class="contenedor pagina"><h1 class="h-pag">Apúntate</h1>
+    ${plazoCerrado(a) ? `<p class="aviso">El plazo de inscripción de esta actividad ya está cerrado.</p>` : ""}
+    <div class="programa">${filaActividad(a)}</div></section>`;
+}
+async function vistaCuenta(q){
   if(!S.user) return avisoAcceso("Entra con tu cuenta para ver esta página.");
   if(!S.perfil) return vistaSinFicha();
-  const act = proximas(await leer("actividades")).filter(a=>misAsistentes(a).length);
+  const todas = await leer("actividades");
+  const act = proximas(todas).filter(a=>misAsistentes(a).length);
+  /* Si llega desde el QR de una actividad, se le muestra arriba lista para apuntarse */
+  const idAp = new URLSearchParams(q||"").get("apuntar"), aAp = idAp ? todas.find(x=>x.id===idAp) : null;
+  if(aAp && !esSocio() && !plazoCerrado(aAp) && S.apuntar?.id!==aAp.id) S.apuntar = {id:aAp.id, paso:"form"};
+  const cajaAp = aAp ? `<div class="caja-apuntar"><h2 style="font-size:1.6rem;margin-bottom:6px">Apúntate a «${esc(aAp.titulo)}»</h2>
+    ${esSocio() ? "" : `<p class="suave" style="margin:0">Tu alta de socio no está activa, así que te apuntas como no socio.</p>`}
+    <div class="programa">${filaActividad(aAp)}</div><p style="margin:12px 0 0"><a href="#/cuenta">Cerrar</a></p></div>` : "";
   const p = S.perfil, deps = S.deps||[], depende = !!p.titularId;
   const estado = {aprobado:`<span class="chip ok">Socio activo</span> ${cuotaChip(p)}`,pendiente:`<span class="chip pend">Pendiente de aprobación</span>${p.pagoNoRecibido?' <span class="chip no">Pago no recibido</span>':""}`,rechazado:'<span class="chip no">Alta no activa</span>'}[p.estado]||"";
   let familia;
@@ -1691,6 +1762,7 @@ async function vistaCuenta(){
           <div><button class="btn" type="submit">Añadir a mi unidad familiar</button></div>
         </form>`;
   return `<section class="contenedor pagina"><h1 class="h-pag">Mi portal</h1>
+    ${cajaAp}
     ${avisoEstado()}
     ${avisoCuota()}
     <div class="adm-grid">
@@ -1976,6 +2048,7 @@ function admActividades(){
         <div class="campo"><label for="titulo">Título</label><input id="titulo" name="titulo" required value="${esc(ed.titulo||"")}"></div>
         <div class="campo"><label for="descripcion">Descripción</label><textarea id="descripcion" name="descripcion">${esc(ed.descripcion||"")}</textarea></div>
         <div class="campo"><label for="fecha">Fecha y hora</label><input id="fecha" name="fecha" type="datetime-local" required value="${esc(ed.fecha||"")}"><small>Para añadir una actividad que ya se hizo, pon su fecha: saldrá en «Actividades anteriores», con sus fotos y vídeos, y nadie podrá apuntarse.</small></div>
+        <div class="campo"><label for="cierre">Cierre de inscripciones (opcional)</label><input id="cierre" name="cierre" type="datetime-local" value="${esc(ed.cierre||"")}"><small>Desde ese momento nadie más puede apuntarse y las estadísticas quedan definitivas. Si lo dejas vacío, las inscripciones se cierran al empezar la actividad.</small></div>
         <div class="campo"><label for="lugar">Lugar</label><input id="lugar" name="lugar" value="${esc(ed.lugar||"")}"></div>
         <div class="campo"><label for="aforo">Plazas (personas)</label><input id="aforo" name="aforo" type="number" min="0" value="${ed.aforo??0}"><small>Pon 0 si no hay límite. Cada miembro de una familia ocupa una plaza.</small></div>
         <div class="fila-campos">
@@ -1990,9 +2063,9 @@ function admActividades(){
       </form></div>
     <div><h2 style="font-size:1.8rem">Actividades</h2>
       ${lista.length?`<ul class="lista-adm">${lista.map(a=>{ const pasada=new Date(a.fecha)<new Date(), n=ocupacion(a);
-        return `<li><div class="cuerpo"><strong>${esc(a.titulo)}</strong> ${pasada?'<span class="chip">Pasada</span>':""}${a.numFotos?` <span class="chip">${a.numFotos} fotos</span>`:""}${(a.videos||[]).length?' <span class="chip">Vídeo</span>':""}<br><span class="suave">${a.fecha?fechaLarga(new Date(a.fecha)):""}${a.lugar?`, ${esc(a.lugar)}`:""}<br>${n} ${n===1?"persona apuntada":"personas apuntadas"}${a.aforo?` de ${a.aforo} plazas`:""}</span></div>
-          <div class="btns"><button class="btn peq sec" data-accion="inscritos" data-id="${a.id}">${S.adm.abierto[a.id]?"Ocultar":"Ver"} apuntados</button><button class="btn peq sec" data-accion="exportarApuntados" data-id="${a.id}">Descargar apuntados (Excel)</button><button class="btn peq sec" data-accion="editar" data-id="${a.id}">Editar</button><button class="btn peq peligro" data-accion="borrar" data-id="${a.id}" data-col="actividades">Eliminar</button></div>
-          ${S.adm.abierto[a.id]?`<div class="apuntados">${apuntados(a)}</div>`:""}</li>`;}).join("")}</ul>`:"<p>Todavía no has publicado ninguna actividad.</p>"}</div></div>`;
+        return `<li><div class="cuerpo"><strong>${esc(a.titulo)}</strong> ${pasada?'<span class="chip">Pasada</span>':(plazoCerrado(a)?'<span class="chip">Inscripción cerrada</span>':"")}${a.numFotos?` <span class="chip">${a.numFotos} fotos</span>`:""}${(a.videos||[]).length?' <span class="chip">Vídeo</span>':""}<br><span class="suave">${a.fecha?fechaLarga(new Date(a.fecha)):""}${a.lugar?`, ${esc(a.lugar)}`:""}<br>${n} ${n===1?"persona apuntada":"personas apuntadas"}${a.aforo?` de ${a.aforo} plazas`:""}</span></div>
+          <div class="btns"><button class="btn peq sec" data-accion="inscritos" data-id="${a.id}">${S.adm.abierto[a.id]?"Ocultar":"Ver"} apuntados</button><button class="btn peq sec" data-accion="estadisticas" data-id="${a.id}">${S.adm.stats[a.id]?"Ocultar estadísticas":"Estadísticas"}</button><button class="btn peq sec" data-accion="qrActividad" data-id="${a.id}">${S.adm.qr[a.id]?"Ocultar QR":"QR para apuntarse"}</button><button class="btn peq sec" data-accion="exportarApuntados" data-id="${a.id}">Descargar apuntados (Excel)</button><button class="btn peq sec" data-accion="editar" data-id="${a.id}">Editar</button><button class="btn peq peligro" data-accion="borrar" data-id="${a.id}" data-col="actividades">Eliminar</button></div>
+          ${S.adm.abierto[a.id]?`<div class="apuntados">${apuntados(a)}</div>`:""}${S.adm.stats[a.id]?`<div class="apuntados">${estadisticasHTML(a)}</div>`:""}${S.adm.qr[a.id]?`<div class="apuntados">${qrHTML(a)}</div>`:""}</li>`;}).join("")}</ul>`:"<p>Todavía no has publicado ninguna actividad.</p>"}</div></div>`;
 }
 function admNoticias(){
   const D = S.adm.datos, ed = D.noticias.find(x=>x.id===S.adm.edit)||{};
@@ -2158,6 +2231,28 @@ function admWeb(){
    Acciones (clics)
    ============================================================ */
 /* Cada titular guarda la lista de socios que van (él mismo y/o los socios de su unidad familiar) */
+/* QR para apuntarse: lleva a #/apuntar?id=..., que manda al socio a su portal con la actividad lista */
+const urlApuntar = a => `${baseWeb().href}#/apuntar?id=${encodeURIComponent(a.id)}`;
+let _libQR = null;
+function cargarQR(){
+  if(window.qrcode) return Promise.resolve();
+  return _libQR ||= new Promise((ok, ko) => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js";
+    sc.onload = ok; sc.onerror = () => { _libQR = null; ko(new Error("No se ha podido cargar el generador de QR. Revisa la conexión.")); };
+    document.head.appendChild(sc);
+  });
+}
+function qrDataURL(texto, celda=8){ const q = window.qrcode(0, "M"); q.addData(texto); q.make(); return q.createDataURL(celda, 4); }
+function qrHTML(a){
+  const url = urlApuntar(a); let img = "";
+  try{ img = qrDataURL(url, 6); }catch(e){ console.error(e); }
+  return `<div class="qr-panel">${img ? `<img class="qr-img" src="${img}" alt="Código QR para apuntarse a ${esc(a.titulo)}">` : ""}
+    <div class="cuerpo"><p style="margin:0 0 6px"><strong>QR para apuntarse</strong></p>
+      <p class="suave" style="margin:0 0 8px">Al escanearlo, el socio va a su portal con esta actividad lista para apuntarse (si no ha entrado en la web, primero pone su correo y contraseña y después se le lleva allí). Quien no es socio rellena su nombre y su edad.</p>
+      <p class="meta" style="overflow-wrap:anywhere">${esc(url)}</p>
+      <div class="btns"><button class="btn peq" data-accion="imprimirQR" data-id="${a.id}">Imprimir cartel con el QR</button><button class="btn peq sec" data-accion="descargarQR" data-id="${a.id}">Descargar el QR</button><button class="btn peq sec" data-accion="copiarEnlaceQR" data-id="${a.id}">Copiar enlace</button></div></div></div>`;
+}
 async function guardarAsistentes(id, lista){
   const ref = doc(db,"actividades",id), uid = S.user.uid;
   await runTransaction(db, async tx => {
@@ -2165,6 +2260,7 @@ async function guardarAsistentes(id, lista){
     if(!snap.exists()) throw new Error("La actividad ya no existe.");
     const a = snap.data();
     const antes = (a.inscritos?.[uid]||[]).length, despues = lista.length;
+    if(despues>antes && plazoCerrado(a)) throw new Error("El plazo de inscripción de esta actividad ya está cerrado.");
     const ocupadas = (a.ocupadas||0) + despues - antes;
     if(a.aforo>0 && despues>antes && ocupadas+(a.ocupadasExternos||0)>a.aforo) throw new Error("No quedan plazas suficientes para todos.");
     tx.update(ref,{["inscritos."+uid]:lista, ocupadas});
@@ -2179,8 +2275,9 @@ async function registrarExterno(id, d){
     const snap = await tx.get(ref);
     if(!snap.exists()) throw new Error("La actividad ya no existe.");
     const a = snap.data();
+    if(plazoCerrado(a)) throw new Error("El plazo de inscripción de esta actividad ya está cerrado.");
     if(a.aforo>0 && ocupacion(a)+1>a.aforo) throw new Error("Esta actividad está completa.");
-    tx.set(nuevo,{nombre:d.nombre, apellidos:d.apellidos, telefono:d.telefono, creado:serverTimestamp()});
+    tx.set(nuevo,{nombre:d.nombre, apellidos:d.apellidos, telefono:d.telefono, tramo:d.tramo, creado:serverTimestamp()});
     tx.update(ref,{ocupadasExternos:(a.ocupadasExternos||0)+1, ultimoExterno:nuevo.id});
   });
 }
@@ -2300,6 +2397,34 @@ const ACCIONES = {
     if(S.galAbierta[key]){ try{ await cargarGaleria(key); }catch(e){ S.galAbierta[key] = false; throw e; } }
     return pintar();
   },
+  async estadisticas(id){ S.adm.stats[id] = !S.adm.stats[id]; if(S.adm.stats[id]) await cargarExternos(id); return pintar(); },
+  async qrActividad(id){ S.adm.qr[id] = !S.adm.qr[id]; if(S.adm.qr[id]){ try{ await cargarQR(); }catch(e){ S.adm.qr[id] = false; throw e; } } return pintar(); },
+  async copiarEnlaceQR(id){ const a = S.adm.datos.actividades.find(x=>x.id===id); if(a) await copiarTexto(urlApuntar(a), "Enlace copiado"); },
+  async descargarQR(id){
+    const a = S.adm.datos.actividades.find(x=>x.id===id); if(!a) return;
+    await cargarQR();
+    const img = new Image(); img.src = qrDataURL(urlApuntar(a), 16); await img.decode();
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const g = c.getContext("2d"); g.imageSmoothingEnabled = false; g.drawImage(img, 0, 0);
+    const enl = document.createElement("a"); enl.href = c.toDataURL("image/png");
+    enl.download = `qr-${String(a.titulo||"actividad").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-zA-Z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40)}.png`;
+    document.body.appendChild(enl); enl.click(); enl.remove();
+  },
+  async imprimirQR(id){
+    const a = S.adm.datos.actividades.find(x=>x.id===id); if(!a) return;
+    await cargarQR();
+    const v = window.open("", "_blank"); if(!v) return toast("El navegador ha bloqueado la ventana. Permite las ventanas emergentes para esta web.","error");
+    const d = a.fecha ? fechaLarga(new Date(a.fecha)) : "", c = a.cierre ? fechaLarga(new Date(a.cierre)) : "";
+    v.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>QR ${esc(a.titulo)}</title><style>
+      body{font-family:system-ui,sans-serif;text-align:center;margin:0;padding:40px 24px;color:#111}
+      h1{font-size:40px;margin:0 0 10px} .m{font-size:20px;margin:4px 0} img{width:min(80vw,460px);image-rendering:pixelated;margin:28px auto 10px;display:block}
+      .g{font-size:30px;font-weight:700;margin:6px 0} .p{font-size:16px;color:#444;margin-top:18px} @page{margin:14mm}</style></head><body>
+      <p class="m">${esc(S.ajustes.nombre)}</p><h1>${esc(a.titulo)}</h1>${d?`<p class="m">${esc(d)}${a.lugar?` · ${esc(a.lugar)}`:""}</p>`:""}
+      <img src="${qrDataURL(urlApuntar(a), 12)}" alt="QR"><p class="g">Escanea el código para apuntarte</p>
+      ${c?`<p class="p">Inscripciones hasta el ${esc(c)}</p>`:""}<p class="p">Socios: entrad con vuestra cuenta. No socios: solo hace falta el nombre y la edad.</p>
+      <script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`);
+    v.document.close();
+  },
   verAviso(){ S.adm.verAviso = true; return pintar(); },
   async enviarWhatsapp(id){
     const g = avisoGrupos().find(x=>x.contacto.id===id); if(!g || !g.contacto.movil) return;
@@ -2403,7 +2528,7 @@ const ACCIONES = {
     toast(dar ? "Permisos de administrador concedidos" : "Permisos de administrador retirados"); refrescar();
   },
   elegirApuntar(id){ S.apuntar = {id, paso: S.user ? "form" : "elegir"}; return pintar(); },
-  soySocio(){ S.apuntar = null; location.hash = "#/entrar"; },
+  soySocio(){ ponerPendiente(S.apuntar?.id || ""); S.apuntar = null; location.hash = "#/entrar"; },
   noSocio(id){ S.apuntar = {id, paso:"form"}; return pintar(); },
   cerrarApuntar(){ S.apuntar = null; return pintar(); },
   async inscritos(id){
@@ -2813,7 +2938,9 @@ const FORMS = {
   },
   async actividad(f,fd){
     const id = fd.get("id");
-    const datos = {titulo:fd.get("titulo").trim(), descripcion:fd.get("descripcion").trim(), fecha:fd.get("fecha"), lugar:fd.get("lugar").trim(), aforo:Math.max(0,parseInt(fd.get("aforo"))||0), precioSocio:precio(fd.get("precioSocio")), precioNoSocio:precio(fd.get("precioNoSocio")), imagen:await imagenDeFormulario(fd, S.adm.datos.actividades.find(x=>x.id===id)?.imagen, 1200)};
+    const cierre = String(fd.get("cierre")||"");
+    if(cierre && fd.get("fecha") && new Date(cierre) > new Date(fd.get("fecha"))) return toast("El cierre de inscripciones tiene que ser antes de la actividad","error");
+    const datos = {cierre, cierreTs: cierre ? Timestamp.fromDate(new Date(cierre)) : null, titulo:fd.get("titulo").trim(), descripcion:fd.get("descripcion").trim(), fecha:fd.get("fecha"), lugar:fd.get("lugar").trim(), aforo:Math.max(0,parseInt(fd.get("aforo"))||0), precioSocio:precio(fd.get("precioSocio")), precioNoSocio:precio(fd.get("precioNoSocio")), imagen:await imagenDeFormulario(fd, S.adm.datos.actividades.find(x=>x.id===id)?.imagen, 1200)};
     await conVideos(f, fd, S.adm.datos.actividades.find(x=>x.id===id)?.videos, "actividades", videos => guardarConGaleria("actividades", "actividad", id, {...datos, videos}, fd, {inscritos:{}, ocupadas:0, ocupadasExternos:0}));
     S.adm.edit=null; toast(id?"Cambios guardados":"Actividad publicada"); refrescar();
   },
@@ -2942,8 +3069,9 @@ const FORMS = {
     await recontarDeps(a); toast("Socios unidos"); refrescar();
   },
   async externo(f,fd){
-    const d = {nombre:fd.get("nombre").trim(), apellidos:fd.get("apellidos").trim(), telefono:fd.get("telefono").trim()};
+    const d = {nombre:fd.get("nombre").trim(), apellidos:fd.get("apellidos").trim(), telefono:fd.get("telefono").trim(), tramo:fd.get("tramo")};
     if(!d.nombre || !d.apellidos) return toast("Escribe tu nombre y apellidos","error");
+    if(!["adulto","joven","infantil"].includes(d.tramo)) return toast("Indica la edad","error");
     if(S.demo) return toast("Modo demostración: conecta Firebase para guardar las inscripciones","error");
     await registrarExterno(f.dataset.id, d);
     S.apuntar = {id:f.dataset.id, paso:"hecho", nombre:d.nombre}; refrescar();
@@ -3045,11 +3173,11 @@ async function ruta(modo="fresco"){
   const indicador = setTimeout(()=>{ if(tk===S.tk) document.documentElement.classList.add("cargando"); }, 120);
   const [r, query] = (location.hash.replace(/^#\/?/,"")||"inicio").split("?");
   const key = r || "inicio";
-  if(key==="entrar" && S.user && S.perfil){ location.hash = "#/actividades"; return; }
+  if(key==="entrar" && S.user && S.perfil){ const pend = leerPendiente(); ponerPendiente(""); location.hash = pend ? `#/cuenta?apuntar=${encodeURIComponent(pend)}` : "#/actividades"; return; }
   document.title = S.ajustes.nombre;
   let html;
   try{
-    html = await ({inicio:vistaInicio, proyectos:vistaProyectos, sobre:vistaSobre, noticias:vistaNoticias, junta:vistaJunta, actividades:vistaActividades, encuestas:vistaEncuestas, cuenta:vistaCuenta, admin:vistaAdmin, entrar:()=>vistaEntrar(query==="registro"?"registro":(query==="activar"?"activar":"entrar"))}[key] || vistaInicio)();
+    html = await ({inicio:vistaInicio, proyectos:vistaProyectos, sobre:vistaSobre, noticias:vistaNoticias, junta:vistaJunta, actividades:vistaActividades, encuestas:vistaEncuestas, cuenta:()=>vistaCuenta(query), apuntar:()=>vistaApuntar(query), admin:vistaAdmin, entrar:()=>vistaEntrar(query==="registro"?"registro":(query==="activar"?"activar":"entrar"))}[key] || vistaInicio)();
   }catch(err){
     console.error(err);
     html = `<section class="contenedor pagina"><div class="error-caja"><strong>No se han podido cargar los datos.</strong><br>${esc(errMsg(err))}<br>Revisa que las reglas de Firestore estén publicadas y que tu cuenta tenga permiso.</div></section>`;
