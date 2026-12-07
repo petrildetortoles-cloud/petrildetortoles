@@ -233,6 +233,7 @@ nav .entrar:hover{background:var(--rojo-hover);color:var(--sobre-rojo)}
 .panel-adm h2{margin-bottom:6px}
 
 .lista-adm li[hidden]{display:none}
+.solo-lector{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .lista-adm .apuntados li{border:0;padding:3px 0;display:list-item}
 .chk{display:flex;gap:10px;align-items:center;font-weight:500;cursor:pointer}
 .chk input{accent-color:var(--marca);width:1.1rem;height:1.1rem;flex:none}
@@ -439,7 +440,12 @@ html[data-modo="oscuro"] .tabla-socios thead th{color:var(--papel)}
   .campo input,.campo select,.campo textarea{min-height:46px}
 }
 
-@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+/* Indicador de carga: aparece arriba mientras se descargan datos */
+html.cargando,html.cargando *{cursor:progress}
+html.cargando body::before{content:"";position:fixed;top:0;left:0;z-index:200;height:4px;width:40%;background:var(--sol);animation:barra-carga 1s ease-in-out infinite}
+@keyframes barra-carga{0%{left:-40%}100%{left:100%}}
+[aria-busy="true"]{opacity:.6;pointer-events:none}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}html.cargando body::before{animation:none;width:100%;left:0}}
 </style>
 </head>
 <body>
@@ -858,7 +864,7 @@ async function prepararImportacion(archivo, opciones){
 
 /* ---------- Exportar a Excel: cada grupo en su pestaña ---------- */
 const estadoTxt = x => ({aprobado:"Activo", pendiente:"Pendiente de aprobación", rechazado:"Baja o rechazado"}[x.estado] || x.estado || "");
-const cuotaTxt = x => x.estado!=="aprobado" ? "" : (cuotaGratis(x) ? "Gratuita" : (cuotaAlDia(x) ? "Al día" : (x.cuotaAnio ? "Pendiente de renovar" : "Sin pagar")));
+const cuotaTxt = x => x.estado!=="aprobado" ? "" : sinRenovar(x) ? "No renovada (precio de no socio)" : (cuotaGratis(x) ? "Gratuita" : (cuotaAlDia(x) ? "Al día" : (x.cuotaAnio ? "Pendiente de renovar" : "Sin pagar")));
 const NOMBRE_CATEGORIA = {adulto:"Adulto", joven:"12 a 17 años", infantil:"Menor de 12", sin:"Sin fecha de nacimiento"};
 const categoriaDe = x => x && x.nacimiento ? tramo(x.nacimiento) : "sin";
 async function exportarSocios(conSensibles){
@@ -887,6 +893,7 @@ async function exportarSocios(conSensibles){
     ["Socios activos de 12 a 17 años", grupos.joven.length, alDia(grupos.joven), grupos.joven.length-alDia(grupos.joven)],
     ["Socios activos menores de 12 (cuota gratuita)", grupos.infantil.length, alDia(grupos.infantil), grupos.infantil.length-alDia(grupos.infantil)],
     ["TOTAL SOCIOS ACTIVOS", activos.length, alDia(activos), activos.length-alDia(activos)],
+    ["De ellos, marcados como no renovados (precio de no socio)", activos.filter(it=>sinRenovar(it.s)).length, "", ""],
     ["Pendientes de aprobación (todavía no son socios)", grupos.pendiente.length, "", ""],
     ["Bajas o rechazados (ya no son socios)", grupos.baja.length, "", ""],
     ["", "", "", ""],
@@ -903,10 +910,11 @@ async function exportarSocios(conSensibles){
 function filasApuntados(a){
   const usuarios = Object.fromEntries(S.adm.datos.socios.map(x=>[x.id,x])), ext = S.adm.externos[a.id] || [], filas = [];
   for(const [hid,ids] of Object.entries(a.inscritos||{})){
-    const cab = usuarios[hid] || {}, socio = cab.estado==="aprobado", precio = socio ? a.precioSocio : a.precioNoSocio;
+    const cab = usuarios[hid] || {};
     for(const id of ids){
-      const x = usuarios[id] || {}, cat = categoriaDe(x);
-      filas.push({numero:x.numero ?? "", nombre:x.nombre || "Persona eliminada", apellidos:x.apellidos || "", tipo:socio?"Socio":"No socio", grupo:socio ? (cat==="sin" ? "adulto" : cat) : "nosocio", categoria:NOMBRE_CATEGORIA[cat], familia:id!==hid && cab.nombre ? `nº ${cab.numero||"?"} ${cab.nombre} ${cab.apellidos||""}`.trim() : "", movil:x.movil || cab.movil || "", importe:typeof precio==="number" ? precio : ""});
+      const x = usuarios[id] || {}, cat = categoriaDe(x), nr = sinRenovar(x);
+      const socio = usuarios[id] ? precioDeSocio(x) : precioDeSocio(cab), precio = socio ? a.precioSocio : a.precioNoSocio;
+      filas.push({numero:x.numero ?? "", nombre:x.nombre || "Persona eliminada", apellidos:x.apellidos || "", tipo:socio?"Socio":(nr?"Socio sin renovar":"No socio"), grupo:socio ? (cat==="sin" ? "adulto" : cat) : (nr ? "sinrenovar" : "nosocio"), categoria:NOMBRE_CATEGORIA[cat], familia:id!==hid && cab.nombre ? `nº ${cab.numero||"?"} ${cab.nombre} ${cab.apellidos||""}`.trim() : "", movil:x.movil || cab.movil || "", importe:typeof precio==="number" ? precio : ""});
     }
   }
   for(const e of ext) filas.push({numero:"", nombre:e.nombre||"", apellidos:e.apellidos||"", tipo:"No socio", grupo:"nosocio", categoria:"Sin indicar", familia:"", movil:e.telefono||"", importe:typeof a.precioNoSocio==="number" ? a.precioNoSocio : ""});
@@ -917,7 +925,7 @@ function exportarApuntados(a){
   const cab = ["Nº socio","Nombre","Apellidos","Tipo","Categoría","Unidad familiar de","Móvil o teléfono","Importe a cobrar (€)","Pagado","Ha asistido"];
   const anchos = [10,16,26,12,22,30,18,20,10,12];
   const fila = p => [p.numero, p.nombre, p.apellidos, p.tipo, p.categoria, p.familia, p.movil, p.importe, "", ""];
-  const defs = [["Socios adultos","adulto","Socios adultos (18 o más)"],["Socios 12 a 17","joven","Socios de 12 a 17 años"],["Socios menores de 12","infantil","Socios menores de 12"],["No socios","nosocio","No socios"]];
+  const defs = [["Socios adultos","adulto","Socios adultos (18 o más)"],["Socios 12 a 17","joven","Socios de 12 a 17 años"],["Socios menores de 12","infantil","Socios menores de 12"],["Socios sin renovar","sinrenovar","Socios sin renovar (precio de no socio)"],["No socios","nosocio","No socios"]];
   const resumen = [];
   let total = 0, importe = 0, hayImporte = false;
   for(const [, clave, etiqueta] of defs){
@@ -975,10 +983,19 @@ const DEMO = {
   encuestas:[], users:[]
 };
 
-async function leer(nombre){
+/* Caché de lecturas: así abrir un desplegable o cambiar de pestaña no vuelve a descargarlo todo.
+   - "cache": usa lo que ya hay (para abrir/cerrar cosas en pantalla)
+   - "nav": usa lo descargado hace menos de 60 segundos (al moverse por el menú)
+   - "fresco": descarga siempre (después de guardar algo) */
+const CACHE = {};
+async function leer(nombre, forzar=false){
   if(S.demo) return DEMO[nombre] ?? [];
+  const c = CACHE[nombre], modo = forzar ? "fresco" : S.modoCarga;
+  if(c && (modo==="cache" || (modo==="nav" && Date.now()-c.t < 60000))) return c.datos;
   const s = await getDocs(collection(db, nombre));
-  return s.docs.map(d => ({id:d.id, ...d.data()}));
+  const datos = s.docs.map(d => ({id:d.id, ...d.data()}));
+  CACHE[nombre] = {t:Date.now(), datos};
+  return datos;
 }
 async function leerNoticias(){ return leer("noticias"); }
 async function cargarAjustes(){
@@ -1075,6 +1092,7 @@ function shell(main, r){
 function vacio(t, p){ return `<div class="vacio"><h3>${esc(t)}</h3><p class="suave">${esc(p||"")}</p></div>`; }
 
 function avisoEstado(){
+  if(esSocio() && sinRenovar(S.perfil)) return `<p class="aviso"><strong>No has renovado la cuota de ${ANIO}.</strong> Puedes seguir entrando a tu portal y apuntarte a las actividades, pero pagarás el precio de no socio hasta que la junta registre tu pago.</p>`;
   if(esSocio()) return "";
   const correo = S.ajustes.email ? ` (${esc(S.ajustes.email)})` : "";
   if(!S.user) return `<p class="aviso">Pulsa «Apuntarme» en la actividad que te interese. Si eres socio, entras a tu portal; si no, solo te pedimos tu nombre y apellidos, y un teléfono si quieres.</p>`;
@@ -1092,7 +1110,8 @@ function precioHTML(a){
   const hay = x => typeof x==="number", partes = [];
   if(hay(a.precioSocio)) partes.push(`Socios: ${precioTxt(a.precioSocio)}`);
   if(hay(a.precioNoSocio)) partes.push(`No socios: ${precioTxt(a.precioNoSocio)}`);
-  return partes.length ? `<p class="meta"><strong>${partes.join(", ")}</strong></p>` : "";
+  const aviso = esSocio() && sinRenovar(S.perfil) && hay(a.precioNoSocio) ? `<p class="meta"><span class="chip no">Tu precio: ${precioTxt(a.precioNoSocio)}</span> Cuota de ${ANIO} sin renovar.</p>` : "";
+  return (partes.length ? `<p class="meta"><strong>${partes.join(", ")}</strong></p>` : "") + aviso;
 }
 const ocupacion = a => (a.ocupadas||0) + (a.ocupadasExternos||0);
 const misAsistentes = a => (S.user && a.inscritos?.[S.user.uid]) || [];
@@ -1107,7 +1126,8 @@ function botonActividad(a){
       return `<button class="btn" data-accion="apuntar" data-id="${a.id}">Apuntarme</button>`;
     }
     if(lleno && !mis.length) return `<span class="chip no">Completo</span>`;
-    const personas = [{id:S.perfil.id,nombre:`${S.perfil.nombre} (tú)`}, ...fams.map(f=>({id:f.id,nombre:`${f.nombre} ${f.apellidos}`}))];
+    const nr = x => sinRenovar(x) ? " (sin renovar: precio de no socio)" : "";
+    const personas = [{id:S.perfil.id,nombre:`${S.perfil.nombre} (tú)${nr(S.perfil)}`}, ...fams.map(f=>({id:f.id,nombre:`${f.nombre} ${f.apellidos}${nr(f)}`}))];
     return `<form class="asist" data-form="asistentes" data-id="${a.id}"><fieldset><legend>¿Quién viene?</legend>
       ${personas.map(x=>`<label class="chk"><input type="checkbox" name="p" value="${esc(x.id)}" ${mis.includes(x.id)?"checked":""}> ${esc(x.nombre)}</label>`).join("")}
       </fieldset><button class="btn peq" type="submit">Guardar asistentes</button></form>`;
@@ -1405,6 +1425,7 @@ function cajaCuota(titulo, persona, cierre, renovacion=false){
 function avisoCuota(){
   const p = S.perfil; if(!p) return "";
   if(p.estado==="pendiente") return cajaCuota(p.pagoNoRecibido ? "La junta aún no ha recibido tu pago" : "Para completar tu alta", p, "Cuando la junta confirme el pago, activará tu alta y te dará tu número de socio.");
+  if(sinRenovar(p)) return cajaCuota(`No has renovado la cuota de ${ANIO}`, p, "Mientras no la renueves, en las actividades pagarás el precio de no socio. Cuando la junta registre el pago, recuperarás el precio de socio.", true);
   if(p.estado==="aprobado" && !cuotaAlDia(p)) return cajaCuota(p.cuotaAnio ? `Tienes pendiente de renovar la cuota de ${ANIO}` : `Tienes pendiente de pagar la cuota de ${ANIO}`, p, "Cuando la junta reciba el pago, lo registrará en tu ficha.", true);
   return "";
 }
@@ -1417,7 +1438,7 @@ function avisoCuota(){
       (y, si comparten correo, si quiere tener a su familia a su cargo).
    4) La junta confirma con un clic y la cuenta se queda con su ficha.
    ============================================================ */
-const correoMin = v => String(v||"").trim().toLowerCase();
+const correoMin = v => String(v||"").normalize("NFC").replace(/[\s\u200B-\u200D\u2060\uFEFF]/g,"").replace(/^mailto:/i,"").toLowerCase();
 function contactoJunta(){
   const a = S.ajustes, partes = [];
   if(a.email) partes.push(`<a href="mailto:${esc(a.email)}">${esc(a.email)}</a>`);
@@ -1447,19 +1468,40 @@ function vistaActivar(){
 async function vistaSinFicha(){
   const u = S.user, email = correoMin(u.email);
   if(S.verFichaNueva) return vistaFicha().replace('<p class="aviso">Tu cuenta ya existe, pero falta tu ficha de socio. Rellena estos datos y la junta revisará tu solicitud.</p>', `<p class="aviso">Rellena tus datos para hacerte socio. La junta revisará tu solicitud. <button class="enlace-btn" data-accion="volverVincular">Volver</button></p>`);
+  /* Si confirmó el correo en otra pestaña, se actualiza aquí sin que tenga que pulsar nada */
+  if(!u.emailVerified){ try{ await reload(u); if(u.emailVerified) await u.getIdToken(true); }catch(e){ console.error(e); } }
   let pet = null;
   try{ const sn = await getDoc(doc(db,"vinculos",u.uid)); pet = sn.exists() ? sn.data() : null; }catch(e){ console.error(e); }
   if(!pet && !u.emailVerified) return vistaConfirmarCorreo(email);
-  let fichas = [];
-  try{
-    const sn = await getDocs(query(collection(db,"socios"), where("email","==",email)));
-    fichas = sn.docs.map(d=>({id:d.id, ...d.data()}));
-  }catch(e){ console.error(e); }
+  const {fichas, fallo} = await buscarFichasPorCorreo(email);
   if(pet) return vistaPeticionVinculo(pet, fichas);
-  const libres = fichas.filter(x=>!x.uid && x.estado==="aprobado").sort((a,b)=>(a.numero||1e9)-(b.numero||1e9));
+  const libres = fichas.filter(x=>!x.uid && x.estado!=="pendiente").sort((a,b)=>(a.numero||1e9)-(b.numero||1e9));
+  if(!libres.length && fallo && !S.vincNoSoy) return vistaErrorBusqueda();
   if(!libres.length || S.vincNoSoy) return vistaSinCoincidencias(email, S.vincNoSoy);
   S.vinc = {fichas:libres};
   return vistaElegirFicha(libres, email);
+}
+/* Busca las fichas de un correo por dos caminos: el índice "correos" (lo mantiene la junta
+   al abrir el panel) y una consulta directa. Basta con que funcione uno de los dos. */
+async function buscarFichasPorCorreo(email){
+  const porId = new Map(); let fallo = false;
+  try{
+    const c = await getDoc(doc(db,"correos",email));
+    for(const id of (c.exists() ? (c.data().fichas||[]) : [])){
+      try{ const sn = await getDoc(doc(db,"socios",id)); if(sn.exists()) porId.set(sn.id, {id:sn.id, ...sn.data()}); }catch(e){ console.error(e); }
+    }
+  }catch(e){ console.error(e); }
+  try{
+    const sn = await getDocs(query(collection(db,"socios"), where("email","==",email)));
+    sn.docs.forEach(d=>porId.set(d.id, {id:d.id, ...d.data()}));
+  }catch(e){ console.error(e); fallo = true; }
+  return {fichas:[...porId.values()], fallo};
+}
+function vistaErrorBusqueda(){
+  return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Activa tu cuenta</h1>
+    <div class="error-caja">No hemos podido buscar tu ficha de socio en este momento. Inténtalo de nuevo en unos minutos.</div>
+    <div class="btns" style="margin-top:20px"><button class="btn" data-accion="volverVincular">Volver a intentarlo</button></div>
+    <p class="suave" style="margin-top:28px">Si sigue sin funcionar, escribe a la junta: ${contactoJunta()}.</p></section>`;
 }
 function vistaConfirmarCorreo(email){
   return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Confirma tu correo</h1>
@@ -1474,7 +1516,7 @@ function vistaElegirFicha(fichas, email){
   const detalle = x => [fechaAlta(x)?`socio desde ${String(fechaAlta(x)).slice(0,4)}`:"", x.nacimiento?`${edad(x.nacimiento)} años`:""].filter(Boolean).join(", ");
   const opcion = x => {
     const bloq = x.nacimiento && edad(x.nacimiento) < 14;
-    return `<label class="opcion"><input type="radio" name="soy" value="${x.id}" ${una&&!bloq?"checked":""} ${bloq?"disabled":""} required> <span><strong>${esc(nombreFicha(x))}</strong>${detalle(x)?`<br><span class="suave">${esc(detalle(x))}</span>`:""}${bloq?'<br><span class="suave">Menor de 14 años: no puede tener cuenta propia. Puede estar a cargo de su padre o su madre.</span>':""}</span></label>`;
+    return `<label class="opcion"><input type="radio" name="soy" value="${x.id}" ${una&&!bloq?"checked":""} ${bloq?"disabled":""} required> <span><strong>${esc(nombreFicha(x))}</strong>${detalle(x)?`<br><span class="suave">${esc(detalle(x))}</span>`:""}${x.estado==="rechazado"?'<br><span class="suave">Esta ficha figura de baja: la junta revisará tu situación.</span>':""}${bloq?'<br><span class="suave">Menor de 14 años: no puede tener cuenta propia. Puede estar a cargo de su padre o su madre.</span>':""}</span></label>`;
   };
   return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Activa tu cuenta</h1>
     <p>${una ? `Hemos encontrado esta ficha de socio con el correo <strong>${esc(email)}</strong>. ¿Eres tú?` : `El correo <strong>${esc(email)}</strong> lo comparten ${fichas.length} personas de la asociación. ¿Quién eres tú?`}</p>
@@ -1506,7 +1548,7 @@ function vistaPeticionVinculo(pet, fichas){
 /* ---------- Junta: vincular cuentas con fichas ---------- */
 function vinculosHTML(){
   const D = S.adm.datos, mapa = Object.fromEntries(D.socios.map(x=>[x.id,x]));
-  const libres = D.socios.filter(x=>!x.uid && x.estado==="aprobado" && x.email);
+  const libres = D.socios.filter(x=>!x.uid && x.estado!=="pendiente" && x.email);
   const nom = x => x ? `${x.numero?`nº ${x.numero} `:""}${x.nombre||""} ${x.apellidos||""}`.trim() : "una ficha que ya no existe";
   const peticiones = D.vinculos || [];
   const coincidencias = D.socios.filter(p=>p.estado==="pendiente" && p.uid && p.email && !p.coincidenciaRevisada)
@@ -1555,7 +1597,7 @@ async function vincularCuenta(uid, fichaId, familia, emailCuenta){
   await lote.commit();
   /* Las inscripciones a actividades pasan al nuevo identificador */
   try{
-    for(const a of await leer("actividades")){
+    for(const a of await leer("actividades", true)){
       const ins = a.inscritos || {}; let cambia = false; const nuevo = {};
       for(const [k,v] of Object.entries(ins)){
         const k2 = k===fichaId ? uid : k, v2 = (v||[]).map(x=>x===fichaId ? uid : x);
@@ -1574,6 +1616,20 @@ async function normalizarCorreos(socios){
   }
 }
 
+/* Índice correo -> fichas sin cuenta, para que "Ya era socio: activar mi cuenta" encuentre la ficha.
+   Solo escribe lo que ha cambiado. */
+async function sincronizarCorreos(socios){
+  try{
+    const quiere = {};
+    for(const x of socios){ const e = correoMin(x.email); if(e && !x.uid && /^[^@]+@[^@]+$/.test(e)) (quiere[e] ||= []).push(x.id); }
+    const hay = {};
+    (await getDocs(collection(db,"correos"))).docs.forEach(d=>{ hay[d.id] = d.data().fichas || []; });
+    const ops = [];
+    for(const [e,ids] of Object.entries(quiere)){ ids.sort(); if(JSON.stringify(ids)!==JSON.stringify([...(hay[e]||[])].sort())) ops.push(l=>l.set(doc(db,"correos",e),{fichas:ids})); }
+    for(const e of Object.keys(hay)) if(!quiere[e]) ops.push(l=>l.delete(doc(db,"correos",e)));
+    for(let i=0;i<ops.length;i+=400){ const lote = writeBatch(db); ops.slice(i,i+400).forEach(f=>f(lote)); await lote.commit(); }
+  }catch(e){ console.error("No se ha podido actualizar el índice de correos", e); }
+}
 function vistaFicha(){
   return `<section class="contenedor pagina estrecho"><h1 class="h-pag">Completa tu ficha</h1>
     <p class="aviso">Tu cuenta ya existe, pero falta tu ficha de socio. Rellena estos datos y la junta revisará tu solicitud.</p>
@@ -1596,7 +1652,7 @@ function fichaSocio(p){
   let filas;
   if(p.estado==="aprobado"){
     const alDia = cuotaAlDia(p);
-    filas = [["Estado","Activo"], ["Número de socio", p.numero ? `nº ${p.numero}` : "Sin asignar"], ["Socio desde", d ? fechaCorta(d) : "Sin fecha"], ["Antigüedad", d ? antiguedad(d) : "Sin fecha"], [`Cuota ${ANIO}`, cuotaGratis(p) ? "Gratuita" : alDia ? "Al día" : (p.cuotaAnio ? "Pendiente de renovar" : "Sin pagar")]];
+    filas = [["Estado","Activo"], ["Número de socio", p.numero ? `nº ${p.numero}` : "Sin asignar"], ["Socio desde", d ? fechaCorta(d) : "Sin fecha"], ["Antigüedad", d ? antiguedad(d) : "Sin fecha"], [`Cuota ${ANIO}`, sinRenovar(p) ? "No renovada: precio de no socio" : cuotaGratis(p) ? "Gratuita" : alDia ? "Al día" : (p.cuotaAnio ? "Pendiente de renovar" : "Sin pagar")]];
   } else if(p.estado==="pendiente"){
     filas = [["Estado","Pendiente de aprobación"], ["Solicitud enviada", d ? fechaCorta(d) : "—"], ["Forma de pago", p.formaPago==="efectivo" ? `En metálico, a ${p.pagadoA||"—"}` : (p.formaPago==="domiciliacion" ? "Domiciliación en su cuenta" : "Ingreso o transferencia")], ["Pago", p.pagoNoRecibido ? "La junta aún no lo ha recibido" : "Pendiente de comprobar"]];
   } else {
@@ -1668,7 +1724,7 @@ function avisoAcceso(msg){
 const esMayorEdad = nac => !!nac && edad(nac) >= 18;
 function votantesPosibles(){
   const p = S.perfil;
-  const yo = {id:p.id, nombre:`${p.nombre} ${p.apellidos}`.trim()+" (tú)", nacimiento:p.nacimiento};
+  const yo = {id:p.id, nombre:`${p.nombre} ${p.apellidos}`.trim()+" (tú)", nacimiento:p.nacimiento, vinculadoDe:p.vinculadoDe};
   if(p.titularId) return [yo];
   return [yo, ...(S.deps||[]).map(f=>({id:f.id, nombre:`${f.nombre} ${f.apellidos}`.trim(), nacimiento:f.nacimiento}))];
 }
@@ -1720,6 +1776,7 @@ async function vistaAdmin(){
   D.socios = await leer("socios");
   try{ D.vinculos = await leer("vinculos"); }catch(e){ console.error(e); D.vinculos = []; }
   await normalizarCorreos(D.socios);
+  if(Date.now()-(S.ultimaSyncCorreos||0) > 300000){ S.ultimaSyncCorreos = Date.now(); await sincronizarCorreos(D.socios); }
   if(tab==="actividades") D.actividades = await leer("actividades");
   if(tab==="proyectos") D.proyectos = await leer("proyectos");
   if(tab==="encuestas") D.encuestas = await leer("encuestas");
@@ -1762,7 +1819,10 @@ const socioDesdeHTML = x => {
 };
 const cuotaGratis = x => cuotaNumero(x.nacimiento)===0;
 const cuotaAlDia = x => cuotaGratis(x) || (x.cuotaAnio||0) >= ANIO;
-const cuotaChip = x => cuotaGratis(x) ? `<span class="chip ok">Cuota gratuita</span>` : cuotaAlDia(x) ? `<span class="chip ok">Cuota ${ANIO} al día</span>` : (x.cuotaAnio ? `<span class="chip no">Pendiente de renovar ${ANIO}</span>` : `<span class="chip no">Sin pagar la cuota ${ANIO}</span>`);
+/* La junta marca a quien no ha renovado: sigue entrando a su portal, pero paga como no socio */
+const sinRenovar = x => !!x && x.estado==="aprobado" && !!x.sinRenovar && !cuotaGratis(x);
+const precioDeSocio = x => !!x && x.estado==="aprobado" && !sinRenovar(x);
+const cuotaChip = x => sinRenovar(x) ? `<span class="chip no">Cuota ${ANIO} sin renovar: precio de no socio</span>` : cuotaGratis(x) ? `<span class="chip ok">Cuota gratuita</span>` : cuotaAlDia(x) ? `<span class="chip ok">Cuota ${ANIO} al día</span>` : (x.cuotaAnio ? `<span class="chip no">Pendiente de renovar ${ANIO}</span>` : `<span class="chip no">Sin pagar la cuota ${ANIO}</span>`);
 const chipEstado = u => ({aprobado:'<span class="chip ok">Activo</span>',pendiente:'<span class="chip pend">Pendiente de aprobación</span>',rechazado:'<span class="chip no">Baja o rechazado</span>'}[u.estado]||"");
 
 function campoImagen(ed, etiqueta="Imagen (opcional)"){
@@ -1777,7 +1837,7 @@ function admSocios(){
     numero: x => x.numero ?? Infinity, apellidos: x => xlNorm(x.apellidos), nombre: x => xlNorm(x.nombre),
     edad: x => x.nacimiento ? edad(x.nacimiento) : Infinity, categoria: x => ({infantil:0, joven:1, adulto:2, sin:3})[categoriaDe(x)],
     movil: x => x.movil || "~", email: x => String(x.email || "~").toLowerCase(), estado: x => orden[x.estado] ?? 3,
-    cuota: x => x.estado!=="aprobado" ? 4 : (cuotaGratis(x) ? 3 : (cuotaAlDia(x) ? 2 : (x.cuotaAnio ? 1 : 0))),
+    cuota: x => x.estado!=="aprobado" ? 4 : sinRenovar(x) ? -1 : (cuotaGratis(x) ? 3 : (cuotaAlDia(x) ? 2 : (x.cuotaAnio ? 1 : 0))),
     pago: x => x.formaPago || "~", familia: x => x.titularId ? xlNorm(mapa[x.titularId]?.apellidos) : (x.numDependientes ? " " : "~"), alta: x => fechaAlta(x) || "9999"
   };
   const os = S.adm.ordenSocios, cmp = (p,q) => p<q ? -1 : (p>q ? 1 : 0);
@@ -1795,7 +1855,8 @@ function admSocios(){
     if(x.estado!=="aprobado") b.push(`<button class="btn peq" data-accion="aprobar" data-id="${x.id}">Aprobar (pago recibido)</button>`);
     if(x.estado==="aprobado" && !x.numero) b.push(`<button class="btn peq" data-accion="asignarNumero" data-id="${x.id}">Asignar número</button>`);
     if(x.estado==="aprobado" && !cuotaAlDia(x)) b.push(`<button class="btn peq" data-accion="registrarCuota" data-id="${x.id}">Registrar cuota ${ANIO}</button>`);
-    if(x.estado==="aprobado" && cuotaAlDia(x) && !cuotaGratis(x)) b.push(`<button class="btn peq sec" data-accion="noPagada" data-id="${x.id}">Marcar cuota ${ANIO} como no pagada</button>`);
+    if(x.estado==="aprobado" && !cuotaGratis(x) && !sinRenovar(x)) b.push(`<button class="btn peq sec" data-accion="noPagada" data-id="${x.id}">Marcar como no renovado (precio de no socio)</button>`);
+    if(sinRenovar(x)) b.push(`<button class="btn peq sec" data-accion="quitarNoRenovado" data-id="${x.id}">Quitar la marca de no renovado</button>`);
     if(x.estado==="pendiente") b.push(`<button class="btn peq sec" data-accion="pagoNoRecibido" data-id="${x.id}" data-valor="${x.pagoNoRecibido?"0":"1"}">${x.pagoNoRecibido?"Quitar marca de pago no recibido":"Marcar pago no recibido"}</button>`);
     if(x.estado==="pendiente") b.push(`<button class="btn peq peligro" data-accion="estado" data-id="${x.id}" data-valor="rechazado">Rechazar</button>`);
     if(x.estado==="aprobado" && !yo){
@@ -1806,7 +1867,7 @@ function admSocios(){
     b.push(`<button class="btn peq sec" data-accion="datosPersonales" data-id="${x.id}">${S.adm.privado[x.id]?"Ocultar datos personales":"Datos personales"}</button>`);
     return b.join("");
   };
-  const textoBusqueda = x => `${x.numero||""} ${nombre(x)} ${x.movil||""} ${x.email||""}${x.estado==="aprobado"&&!cuotaAlDia(x)?` cuota pendiente ${x.cuotaAnio?"pendiente de renovar":"sin pagar"}`:""}${x.estado==="pendiente"&&x.pagoNoRecibido?" pago no recibido":""}${x.rol==="admin"?" administrador":""}${x.estado==="pendiente"?" pendiente de aprobación":""}`.toLowerCase();
+  const textoBusqueda = x => `${x.numero||""} ${nombre(x)} ${x.movil||""} ${x.email||""}${x.estado==="aprobado"&&!cuotaAlDia(x)?` cuota pendiente ${x.cuotaAnio?"pendiente de renovar":"sin pagar"}`:""}${x.estado==="pendiente"&&x.pagoNoRecibido?" pago no recibido":""}${x.rol==="admin"?" administrador":""}${x.estado==="pendiente"?" pendiente de aprobación":""}${sinRenovar(x)?" no renovado":""}`.toLowerCase();
   const COLS = [["numero","Nº"],["apellidos","Apellidos"],["nombre","Nombre"],["edad","Edad"],["categoria","Categoría"],["movil","Móvil"],["email","Correo"],["estado","Estado"],["cuota",`Cuota ${ANIO}`],["pago","Forma de pago"],["familia","Unidad familiar"],["alta","Socio desde"]];
   const formaTxt = x => ({ingreso:"Ingreso", efectivo:`Metálico${x.pagadoA?` (${x.pagadoA})`:""}`, domiciliacion:"Domiciliación"}[x.formaPago] || "—");
   const fechaNum = iso => iso ? iso.split("-").reverse().join("/") : "—";
@@ -1817,7 +1878,7 @@ function admSocios(){
     esc({adulto:"Adulto", joven:"12 a 17 años", infantil:"Menor de 12", sin:"Sin fecha"}[categoriaDe(x)]),
     esc(x.movil||"—"), `<span class="celda-email" title="${esc(x.email||"")}">${esc(x.email||"—")}</span>`,
     `${chipEstado(x)}${x.rol==="admin"?' <span class="chip">Admin</span>':""}`,
-    x.estado==="aprobado" ? (cuotaGratis(x) ? '<span class="chip ok">Gratuita</span>' : (cuotaAlDia(x) ? '<span class="chip ok">Al día</span>' : (x.cuotaAnio ? '<span class="chip pend">Pendiente de renovar</span>' : '<span class="chip no">Sin pagar</span>'))) : (x.estado==="pendiente" && x.pagoNoRecibido ? '<span class="chip no">Pago no recibido</span>' : "—"),
+    x.estado==="aprobado" ? (sinRenovar(x) ? '<span class="chip no">No renovado</span>' : cuotaGratis(x) ? '<span class="chip ok">Gratuita</span>' : (cuotaAlDia(x) ? '<span class="chip ok">Al día</span>' : (x.cuotaAnio ? '<span class="chip pend">Pendiente de renovar</span>' : '<span class="chip no">Sin pagar</span>'))) : (x.estado==="pendiente" && x.pagoNoRecibido ? '<span class="chip no">Pago no recibido</span>' : "—"),
     esc(formaTxt(x)), esc(familiaTxt(x)), fechaNum(fechaAlta(x))
   ];
   const abierto = x => !!S.adm.abiertoSocio[x.id];
@@ -1868,6 +1929,7 @@ function admSocios(){
       <button type="button" class="btn peq sec" data-accion="filtrar" data-valor="pendiente de aprobación">Pendientes de aprobación</button>
       <button type="button" class="btn peq sec" data-accion="filtrar" data-valor="pago no recibido">Pago no recibido</button>
       <button type="button" class="btn peq sec" data-accion="filtrar" data-valor="cuota pendiente">Cuota pendiente</button>
+      <button type="button" class="btn peq sec" data-accion="filtrar" data-valor="no renovado">No renovados</button>
     </div>
     ${lista.length?`<p class="meta" id="tabla-socios-cuenta" style="margin-top:14px">Mostrando ${visibles} de ${lista.length} socios. Pulsa en un título para ordenar y en «Ver» para ver todos los datos y las acciones de cada socio.</p>
     <div class="tabla-socios-scroll"><table class="tabla-socios" id="tabla-socios"><thead><tr>${cabecera}</tr></thead><tbody>${lista.map(fila).join("")}</tbody></table></div>`:"<p>Todavía no hay socios registrados.</p>"}</div>`;
@@ -1882,15 +1944,15 @@ function admActividades(){
     if(!grupos.length && !ext.length) return "Nadie se ha apuntado todavía.";
     let nSocios = 0, nNo = ext.length, total = 0, hayPrecio = false;
     const filasSocios = grupos.map(([hid,l])=>{
-      const cab = usuarios[hid]||{}, socio = cab.estado==="aprobado";
-      const nombres = l.map(id => { const x = usuarios[id]; return x ? `${x.numero?`nº ${x.numero} `:""}${x.nombre||""} ${x.apellidos||""}`.trim() : "Persona eliminada"; });
-      const precio = socio ? a.precioSocio : a.precioNoSocio;
-      const importe = typeof precio==="number" ? precio*l.length : null;
-      if(socio) nSocios += l.length; else nNo += l.length;
+      const cab = usuarios[hid]||{};
+      const pers = l.map(id => { const x = usuarios[id], sp = x ? precioDeSocio(x) : precioDeSocio(cab);
+        return {sp, nr:!!x && sinRenovar(x), precio: sp ? a.precioSocio : a.precioNoSocio, nombre: x ? `${x.numero?`nº ${x.numero} `:""}${x.nombre||""} ${x.apellidos||""}`.trim() : "Persona eliminada"}; });
+      let importe = null;
+      for(const q of pers){ if(q.sp) nSocios++; else nNo++; if(typeof q.precio==="number") importe = (importe||0) + q.precio; }
       if(importe!==null){ total += importe; hayPrecio = true; }
       const detalle = [cab.movil?`móvil ${esc(cab.movil)}`:"", cab.email?esc(cab.email):"", importe!==null?`a cobrar ${eur(importe)}`:""].filter(Boolean).join(", ");
       const soloTitular = l.length===1 && l[0]===hid;
-      return `<li><strong>${nombres.map(esc).join(", ")}</strong> <span class="chip ${socio?"ok":"pend"}">${socio?"Socio":"No socio"}</span>${soloTitular?"":` <span class="suave">(unidad familiar de ${esc(`${cab.nombre||"socio eliminado"} ${cab.apellidos||""}`.trim())})</span>`}<br><span class="suave">${detalle}</span></li>`;
+      return `<li>${pers.map(q=>`<strong>${esc(q.nombre)}</strong> <span class="chip ${q.sp?"ok":"pend"}">${q.sp?"Socio":(q.nr?"Sin renovar: precio de no socio":"No socio")}</span>`).join(", ")}${soloTitular?"":` <span class="suave">(unidad familiar de ${esc(`${cab.nombre||"socio eliminado"} ${cab.apellidos||""}`.trim())})</span>`}<br><span class="suave">${detalle}</span></li>`;
     }).join("");
     const impExt = typeof a.precioNoSocio==="number" ? a.precioNoSocio : null;
     if(impExt!==null && ext.length){ total += impExt*ext.length; hayPrecio = true; }
@@ -2113,13 +2175,13 @@ async function aprobarSocio(id, conCuota=true){
     if(!sn.exists()) throw new Error("Ese socio ya no existe.");
     const socio = sn.data();
     const desde = socio.socioDesde ? {} : {socioDesde:hoyISO()};
-    if(socio.numero){ tx.update(ref,{estado:"aprobado", pagoNoRecibido:false, ...desde, ...(conCuota?{cuotaAnio:ANIO}:{})}); return; }
+    if(socio.numero){ tx.update(ref,{estado:"aprobado", pagoNoRecibido:false, ...desde, ...(conCuota?{cuotaAnio:ANIO, sinRenovar:false}:{})}); return; }
     const menor = !!socio.nacimiento && edad(socio.nacimiento) < 18;
     const mref = socio.movil ? doc(db,"indice","m"+socio.movil) : null, m = mref ? await tx.get(mref) : null;
     const ocupado = !!m && m.exists() && m.data().socioId!==id;
     if(ocupado && !menor) throw new Error("Ese móvil ya pertenece a otro socio.");
     const numero = (c.exists() ? (c.data().ultimo||0) : 0) + 1;
-    tx.update(ref,{estado:"aprobado", pagoNoRecibido:false, numero, ...desde, ...(conCuota?{cuotaAnio:ANIO}:{})});
+    tx.update(ref,{estado:"aprobado", pagoNoRecibido:false, numero, ...desde, ...(conCuota?{cuotaAnio:ANIO, sinRenovar:false}:{})});
     tx.set(doc(db,"indice","n"+numero),{socioId:id});
     if(mref && !ocupado) tx.set(mref,{socioId:id});
     tx.set(cont,{ultimo:numero});
@@ -2130,19 +2192,13 @@ async function crearSocioJunta(d){
   const menor = edad(d.nacimiento) < 18;
   await runTransaction(db, async tx => {
     const c = await tx.get(cont), m = mref ? await tx.get(mref) : null;
-    let ocupado = !!m && m.exists();
-    /* Un menor que usa el móvil de su padre o su madre no se queda con él:
-       si el móvil lo tiene apuntado un menor, el adulto lo recupera. */
-    if(ocupado && !menor){
-      const otro = await tx.get(doc(db,"socios",m.data().socioId));
-      const otroMenor = otro.exists() && otro.data().nacimiento && edad(otro.data().nacimiento) < 18;
-      if(otroMenor) ocupado = false; else throw new Error("Ese móvil ya pertenece a otro socio.");
-    }
+    const ocupado = !!m && m.exists();
+    if(ocupado && !menor) throw new Error("Ese móvil ya pertenece a otro socio.");
     const numero = (c.exists() ? (c.data().ultimo||0) : 0) + 1;
     tx.set(ref,{nombre:d.nombre, apellidos:d.apellidos, movil:d.movil||"", nacimiento:d.nacimiento, uid:null, ...(d.email?{email:d.email}:{}), rol:"socio", estado:"aprobado", titularId:null, numero, consentimiento:true, ...(d.ibanDom?{formaPago:"domiciliacion"}:{}), cuotaAnio:d.cuotaAnio ?? null, socioDesde:d.socioDesde, creado:serverTimestamp()});
     tx.set(doc(db,"socios",ref.id,"privado","datos"),{...(d.dni?{dni:d.dni}:{}), residencia:d.residencia, ...(d.ibanDom?{ibanDomiciliacion:d.ibanDom}:{})});
     tx.set(doc(db,"indice","n"+numero),{socioId:ref.id});
-    if(mref && !ocupado && !menor) tx.set(mref,{socioId:ref.id});
+    if(mref && !ocupado) tx.set(mref,{socioId:ref.id});
     tx.set(cont,{ultimo:numero});
   });
 }
@@ -2157,7 +2213,9 @@ async function recontarDeps(titularId){
   const sn = await getDocs(query(collection(db,"socios"), where("titularId","==",titularId)));
   await updateDoc(doc(db,"socios",titularId),{numDependientes:sn.size});
 }
-const refrescar = () => ruta();
+const refrescar = () => ruta("fresco");
+/* Vuelve a pintar sin descargar nada (abrir, cerrar, ordenar...) */
+const pintar = () => ruta("cache");
 const ACCIONES = {
   menu(_,el){ const n=$("#nav"); const ab=n.classList.toggle("abierto"); el.setAttribute("aria-expanded",ab); },
   async salir(){ await signOut(auth); location.hash="#/"; },
@@ -2168,7 +2226,7 @@ const ACCIONES = {
     if(!email) return toast("Escribe tu correo en el formulario","error");
     await sendPasswordResetEmail(auth,email); toast("Te hemos enviado un correo para cambiar la contraseña");
   },
-  pestana(id){ S.adm.tab=id; S.adm.edit=null; refrescar(); },
+  pestana(id){ S.adm.tab=id; S.adm.edit=null; return ruta("nav"); },
   async aprobar(id){
     const x = S.adm.datos.socios.find(z=>z.id===id);
     const nom = x ? `${x.nombre} ${x.apellidos}` : "esta persona";
@@ -2177,9 +2235,9 @@ const ACCIONES = {
     await aprobarSocio(id, true); toast("Socio aprobado"); refrescar();
   },
   async datosPersonales(id){
-    if(S.adm.privado[id]){ delete S.adm.privado[id]; return refrescar(); }
+    if(S.adm.privado[id]){ delete S.adm.privado[id]; return pintar(); }
     const sn = await getDoc(doc(db,"socios",id,"privado","datos"));
-    S.adm.privado[id] = sn.exists() ? sn.data() : {}; refrescar();
+    S.adm.privado[id] = sn.exists() ? sn.data() : {}; return pintar();
   },
   async exportarSocios(){
     toast("Preparando el Excel…");
@@ -2191,7 +2249,7 @@ const ACCIONES = {
     await cargarExternos(id);
     const n = exportarApuntados(a); toast(`Descargados ${n} apuntados`);
   },
-  importarCancelar(){ S.adm.imp = null; S.adm.impResultado = null; refrescar(); },
+  importarCancelar(){ S.adm.imp = null; S.adm.impResultado = null; return pintar(); },
   async importarConfirmar(_, el){
     const imp = S.adm.imp; if(!imp) return;
     const ok = imp.filas.filter(f=>f.ok).sort((a,b)=>a.datos.socioDesde.localeCompare(b.datos.socioDesde) || a.n-b.n);
@@ -2215,7 +2273,7 @@ const ACCIONES = {
     v.addEventListener("click", e => { if(e.target.closest(".visor-sig")) mover(1); else if(e.target.closest(".visor-ant")) mover(-1); else cerrar(); });
     pintar(); document.addEventListener("keydown", tecla); document.body.appendChild(v);
   },
-  verAviso(){ S.adm.verAviso = true; refrescar(); },
+  verAviso(){ S.adm.verAviso = true; return pintar(); },
   async enviarWhatsapp(id){
     const g = avisoGrupos().find(x=>x.contacto.id===id); if(!g || !g.contacto.movil) return;
     window.open(`https://wa.me/34${g.contacto.movil}?text=${encodeURIComponent(textoWhatsapp(S.adm.textoAviso ?? textoAvisoBase(), g))}`, "_blank", "noopener");
@@ -2232,17 +2290,17 @@ const ACCIONES = {
   async copiarCorreos(){ await copiarTexto([...new Set(avisoGrupos().map(g=>g.contacto.email).filter(Boolean))].join(", "), "Correos copiados"); },
   async copiarTextoAviso(){ await copiarTexto(S.adm.textoAviso ?? textoAvisoBase(), "Texto copiado"); },
   async copiarMoviles(){ await copiarTexto([...new Set(avisoGrupos().map(g=>g.contacto.movil).filter(Boolean))].map(m=>"+34"+m).join(", "), "Móviles copiados"); },
-  abrirSocio(id){ S.adm.abiertoSocio[id] = !S.adm.abiertoSocio[id]; refrescar(); },
-  ordenarSocios(col){ const o = S.adm.ordenSocios; S.adm.ordenSocios = o && o.col===col ? {col, asc:!o.asc} : {col, asc:true}; refrescar(); },
+  abrirSocio(id){ S.adm.abiertoSocio[id] = !S.adm.abiertoSocio[id]; return pintar(); },
+  ordenarSocios(col){ const o = S.adm.ordenSocios; S.adm.ordenSocios = o && o.col===col ? {col, asc:!o.asc} : {col, asc:true}; return pintar(); },
   async comprobarCorreo(){
     try{ await reload(S.user); await S.user.getIdToken(true); }catch(e){ console.error(e); }
     if(!S.user.emailVerified) return toast("Todavía no consta como confirmado. Pulsa el enlace del correo y vuelve a intentarlo.","error");
     toast("Correo confirmado"); refrescar();
   },
   async reenviarCorreo(){ await sendEmailVerification(S.user); toast("Te lo hemos enviado de nuevo"); },
-  fichaNueva(){ S.verFichaNueva = true; refrescar(); },
-  volverVincular(){ S.verFichaNueva = false; S.vincNoSoy = false; refrescar(); },
-  noSoyYo(){ S.vincNoSoy = true; refrescar(); },
+  fichaNueva(){ S.verFichaNueva = true; return pintar(); },
+  volverVincular(){ S.verFichaNueva = false; S.vincNoSoy = false; return refrescar(); },
+  noSoyYo(){ S.vincNoSoy = true; return pintar(); },
   async cancelarVinculo(){ await deleteDoc(doc(db,"vinculos",S.user.uid)); toast("Solicitud anulada: puedes volver a elegir"); refrescar(); },
   async comprobarVinculo(){
     S.perfil = await cargarPerfil(S.user);
@@ -2270,11 +2328,13 @@ const ACCIONES = {
   async ignorarCoincidencia(id){ await updateDoc(doc(db,"socios",id), {coincidenciaRevisada:true}); toast("Marcada como otra persona"); refrescar(); },
   async noPagada(id){
     const x = S.adm.datos.socios.find(z=>z.id===id), nom = x ? `${x.nombre} ${x.apellidos}` : "esta persona";
-    if(!confirm(`¿Marcar la cuota de ${ANIO} de ${nom} como no pagada?`)) return;
-    const desde = x ? fechaAlta(x) : "";
-    await updateDoc(doc(db,"socios",id),{cuotaAnio: desde && Number(desde.slice(0,4))<ANIO ? ANIO-1 : null});
-    toast("Cuota marcada como no pagada"); refrescar();
+    if(!confirm(`¿Marcar que ${nom} no ha renovado la cuota de ${ANIO}? Podrá seguir entrando a su portal, pero en las actividades pagará el precio de no socio hasta que registres su pago.`)) return;
+    const datos = {sinRenovar:true};
+    if(x && cuotaAlDia(x)){ const desde = fechaAlta(x); datos.cuotaAnio = desde && Number(desde.slice(0,4))<ANIO ? ANIO-1 : null; }
+    await updateDoc(doc(db,"socios",id),datos);
+    toast("Marcado como no renovado"); refrescar();
   },
+  async quitarNoRenovado(id){ await updateDoc(doc(db,"socios",id),{sinRenovar:false}); toast("Marca quitada"); refrescar(); },
   async pagoNoRecibido(id,el){
     const marcar = el.dataset.valor==="1";
     await updateDoc(doc(db,"socios",id),{pagoNoRecibido:marcar});
@@ -2284,7 +2344,7 @@ const ACCIONES = {
     const i = $("#buscar-socio"); if(!i) return;
     i.value = el.dataset.valor || ""; i.dispatchEvent(new Event("input",{bubbles:true}));
   },
-  async registrarCuota(id){ await updateDoc(doc(db,"socios",id),{cuotaAnio:ANIO}); toast("Cuota registrada"); refrescar(); },
+  async registrarCuota(id){ await updateDoc(doc(db,"socios",id),{cuotaAnio:ANIO, sinRenovar:false}); toast("Cuota registrada"); refrescar(); },
   async copiarIban(){
     try{ await navigator.clipboard.writeText(String(S.ajustes.iban||"").replace(/\s+/g,"")); toast("IBAN copiado"); }
     catch{ toast("No se ha podido copiar. Selecciónalo y cópialo a mano.","error"); }
@@ -2304,7 +2364,7 @@ const ACCIONES = {
   },
   async quitarDep(id){
     if(!confirm("¿Quitar a este socio de tu unidad familiar? También se le quitará de las actividades en las que lo habías apuntado.")) return;
-    for(const a of await leer("actividades")){ const mis = misAsistentes(a); if(mis.includes(id)) await guardarAsistentes(a.id, mis.filter(x=>x!==id)); }
+    for(const a of await leer("actividades", true)){ const mis = misAsistentes(a); if(mis.includes(id)) await guardarAsistentes(a.id, mis.filter(x=>x!==id)); }
     await updateDoc(doc(db,"socios",id),{titularId:null});
     await sincronizarDeps(); toast("Socio quitado de tu unidad familiar"); refrescar();
   },
@@ -2315,14 +2375,14 @@ const ACCIONES = {
     await updateDoc(doc(db,"socios",id),{rol:el.dataset.valor});
     toast(dar ? "Permisos de administrador concedidos" : "Permisos de administrador retirados"); refrescar();
   },
-  elegirApuntar(id){ S.apuntar = {id, paso: S.user ? "form" : "elegir"}; refrescar(); },
+  elegirApuntar(id){ S.apuntar = {id, paso: S.user ? "form" : "elegir"}; return pintar(); },
   soySocio(){ S.apuntar = null; location.hash = "#/entrar"; },
-  noSocio(id){ S.apuntar = {id, paso:"form"}; refrescar(); },
-  cerrarApuntar(){ S.apuntar = null; refrescar(); },
+  noSocio(id){ S.apuntar = {id, paso:"form"}; return pintar(); },
+  cerrarApuntar(){ S.apuntar = null; return pintar(); },
   async inscritos(id){
     S.adm.abierto[id] = !S.adm.abierto[id];
     if(S.adm.abierto[id]) await cargarExternos(id);
-    refrescar();
+    return pintar();
   },
   async quitarExterno(id,el){
     if(!confirm("¿Quitar a esta persona de la actividad?")) return;
@@ -2334,8 +2394,8 @@ const ACCIONES = {
     });
     await cargarExternos(id); toast("Persona quitada"); refrescar();
   },
-  async editar(id){ S.adm.edit=id; await ruta(); $("#form-adm")?.scrollIntoView({behavior:"smooth"}); },
-  cancelar(){ S.adm.edit=null; refrescar(); },
+  async editar(id){ S.adm.edit=id; await pintar(); $("#form-adm")?.scrollIntoView({behavior:"smooth"}); },
+  cancelar(){ S.adm.edit=null; return pintar(); },
   async borrar(id,el){
     if(!confirm("¿Eliminar de forma definitiva?")) return;
     if(el.dataset.col==="actividades"){
@@ -2344,7 +2404,7 @@ const ACCIONES = {
     }
     await deleteDoc(doc(db,el.dataset.col,id)); toast("Eliminado"); refrescar();
   },
-  async recuento(id){ S.adm.recuentos[id]=await contarVotos(id); refrescar(); },
+  async recuento(id){ S.adm.recuentos[id]=await contarVotos(id); return pintar(); },
   async cerrar(id){
     if(!confirm("Al cerrar la encuesta se publicarán los resultados para todos los socios. ¿Continuar?")) return;
     const r = await contarVotos(id);
@@ -2616,7 +2676,7 @@ const FORMS = {
     if(fd.get("consentimiento")!=="on") return toast("Confirma el consentimiento sobre los datos","error");
     toast("Revisando el archivo…");
     const filas = await prepararImportacion(archivo, {cuota:fd.get("cuota")});
-    S.adm.imp = {filas, nombre:archivo.name}; S.adm.impResultado = null; refrescar();
+    S.adm.imp = {filas, nombre:archivo.name}; S.adm.impResultado = null; await pintar();
   },
   async pagoAdmin(f,fd){
     const id = f.dataset.id, forma = fd.get("formaPago"), datos = {formaPago:forma, pagadoA:null};
@@ -2729,9 +2789,19 @@ const FORMS = {
 };
 
 document.addEventListener("click", async e=>{
+  const enlace = e.target.closest('a[href^="#/"]');
+  if(enlace){
+    const n = $("#nav"); if(n && n.contains(enlace)){ n.classList.remove("abierto"); $(".menu-btn")?.setAttribute("aria-expanded","false"); }
+    const norm = h => h.replace(/^#\/?/,"") || "inicio";
+    if(norm(enlace.getAttribute("href"))===norm(location.hash)){ e.preventDefault(); S.apuntar = null; ruta("nav"); }
+    return;
+  }
   const el = e.target.closest("[data-accion]"); if(!el) return;
+  if(el.dataset.ocupado) return;
+  el.dataset.ocupado = "1"; el.setAttribute("aria-busy","true");
   try{ await ACCIONES[el.dataset.accion]?.(el.dataset.id, el); }
   catch(err){ console.error(err); toast(errMsg(err),"error"); }
+  finally{ delete el.dataset.ocupado; el.removeAttribute("aria-busy"); }
 });
 document.addEventListener("input", e=>{
   if(e.target.matches && e.target.matches("[data-aviso]")){ S.adm.textoAviso = e.target.value; return; }
@@ -2765,8 +2835,12 @@ document.addEventListener("submit", async e=>{
 /* ============================================================
    Rutas
    ============================================================ */
-async function ruta(){
+async function ruta(modo="fresco"){
+  /* Si hay una carga fresca en marcha (tras guardar algo), no se pinta con datos viejos */
+  if(modo==="cache" && S.enCurso==="fresco") modo = "fresco";
   const tk = ++S.tk;
+  S.modoCarga = modo; S.enCurso = modo;
+  const indicador = setTimeout(()=>{ if(tk===S.tk) document.documentElement.classList.add("cargando"); }, 120);
   const [r, query] = (location.hash.replace(/^#\/?/,"")||"inicio").split("?");
   const key = r || "inicio";
   if(key==="entrar" && S.user && S.perfil){ location.hash = "#/actividades"; return; }
@@ -2779,12 +2853,14 @@ async function ruta(){
     html = `<section class="contenedor pagina"><div class="error-caja"><strong>No se han podido cargar los datos.</strong><br>${esc(errMsg(err))}<br>Revisa que las reglas de Firestore estén publicadas y que tu cuenta tenga permiso.</div></section>`;
   }
   if(tk !== S.tk) return;
+  clearTimeout(indicador); document.documentElement.classList.remove("cargando");
+  S.modoCarga = "fresco"; S.enCurso = null;
   const y = window.scrollY, mismo = S.rutaPrev === key;
   $("#app").innerHTML = shell(html, key);
   S.rutaPrev = key;
   window.scrollTo(0, mismo ? y : 0);
 }
-window.addEventListener("hashchange", () => { S.apuntar = null; ruta(); });
+window.addEventListener("hashchange", () => { S.apuntar = null; ruta("nav"); });
 
 /* ============================================================
    Arranque
