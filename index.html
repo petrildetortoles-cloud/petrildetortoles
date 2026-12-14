@@ -308,6 +308,27 @@ nav .entrar:hover{background:var(--rojo-hover);color:var(--sobre-rojo)}
 .cartel-hero{display:block;position:relative;width:fit-content;max-width:100%;margin:0 auto;transform:rotate(-2deg);border:2px solid var(--tinta);box-shadow:10px 10px 0 var(--sol)}
 .cartel-hero img{display:block;max-width:100%;max-height:560px;width:auto;height:auto}
 
+/* Estadísticas de edad */
+.estadisticas{margin-top:16px}
+.est-cifras{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:18px 0 14px}
+.est-cifras>div{display:grid;gap:2px;padding:14px 16px;border:1px solid var(--linea);border-radius:10px;background:var(--papel)}
+.est-grande{font-family:"Bricolage Grotesque","Instrument Sans",sans-serif;font-size:2rem;font-weight:700;line-height:1.1;color:var(--marca)}
+.est-cifras span:not(.est-grande){font-size:.9rem;color:var(--suave)}
+.est-h{margin:28px 0 4px}
+.est-tabla{width:100%;max-width:760px;border-collapse:collapse;margin-top:10px;font-size:.95rem}
+.est-tabla th{text-align:left;font-weight:600;padding:6px 12px 6px 0;white-space:nowrap;width:1%}
+.est-tabla td{padding:6px 0}
+.est-barra{width:100%;padding-right:12px!important}
+.est-barra span{display:block;height:22px;min-width:2px;border-radius:4px;background:var(--marca)}
+.est-num{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;padding-left:8px!important;white-space:nowrap}
+.est-pct{text-align:right;font-variant-numeric:tabular-nums;color:var(--suave);padding-left:10px!important;white-space:nowrap}
+@media(max-width:560px){
+  .est-tabla,.est-tabla tbody{display:block}
+  .est-tabla tr{display:grid;grid-template-columns:1fr auto auto;align-items:center;column-gap:8px;padding:5px 0}
+  .est-tabla th{grid-column:1/-1;white-space:normal;width:auto;padding:0 0 3px}
+  .est-tabla td{padding:0}
+  .est-barra{padding-right:0!important}
+}
 /* Opciones de la pestaña Socios */
 .sub-socios{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0 6px;padding-bottom:12px;border-bottom:2px solid var(--linea)}
 .sub-op{min-height:44px;padding:8px 16px;border:1.5px solid var(--marca);border-radius:999px;background:transparent;color:var(--marca);font:inherit;font-weight:600;cursor:pointer}
@@ -1853,8 +1874,8 @@ function admSocios(){
     <p class="suave" style="margin-top:8px;max-width:70ch">Los administradores gestionan toda la web. Para dar permisos a un socio, debe tener cuenta y el alta aprobada: pulsa «Hacer administrador» en su ficha. Puedes quitárselos cuando quieras.</p>
     <datalist id="lista-junta-cobro">${listaJunta().map(n=>`<option value="${esc(n)}">`).join("")}</datalist>
     ${vinculosHTML()}
-    <div class="sub-socios" role="group" aria-label="Opciones de socios">${[["lista","Lista de socios"],["revisar",`Revisar datos${S.adm.privTodos?` (${problemasDatos().length})`:""}`],["vencimiento","Notificar vencimiento de cuota"],["altas","Añadir, unir e importar"]].map(([k,t])=>`<button type="button" class="sub-op" data-accion="subSocios" data-id="${k}" ${sub===k?'aria-current="true"':""}>${t}</button>`).join("")}</div>
-    ${sub==="revisar" ? revisarDatosHTML() : sub==="vencimiento" ? avisoRenovacionHTML() : sub==="altas" ? `
+    <div class="sub-socios" role="group" aria-label="Opciones de socios">${[["lista","Lista de socios"],["revisar",`Revisar datos${S.adm.privTodos?` (${problemasDatos().length})`:""}`],["vencimiento","Notificar vencimiento de cuota"],["estadisticas","Estadísticas de edad"],["altas","Añadir, unir e importar"]].map(([k,t])=>`<button type="button" class="sub-op" data-accion="subSocios" data-id="${k}" ${sub===k?'aria-current="true"':""}>${t}</button>`).join("")}</div>
+    ${sub==="revisar" ? revisarDatosHTML() : sub==="vencimiento" ? avisoRenovacionHTML() : sub==="estadisticas" ? estadisticasHTML() : sub==="altas" ? `
     <div class="adm-grid" style="margin-top:12px">
       <form class="formu" data-form="socioJunta"><h3>Añadir socio</h3>
         <div class="fila-campos">
@@ -2289,6 +2310,25 @@ const ACCIONES = {
     await vincularCuenta(id, f.id, [], p.email); toast("Alta unida con su ficha"); refrescar();
   },
   async ignorarCoincidencia(id){ await updateDoc(doc(db,"socios",id), {coincidenciaRevisada:true}); toast("Marcada como otra persona"); refrescar(); },
+  estOpcion(id, el){ if(id==="pend") S.adm.estPend = el.dataset.valor==="1"; else S.adm.estPaso = Number(el.dataset.valor)||10; refrescar(); },
+  descargarEstadisticas(){
+    const d = datosEstadisticas(), r1 = v => Math.round(v*10)/10;
+    const resumen = [["Socios contados", d.n], ["Sin fecha de nacimiento (no se cuentan)", d.sinFecha], ["Edad media", r1(d.media)], ["Mediana de edad", r1(d.mediana)],
+      ["Menores de edad", d.menores], ["De 65 años o más", d.mayores65],
+      ["Socio más joven", d.joven ? `${d.joven.x.nombre} ${d.joven.x.apellidos} (${d.joven.e} años)` : ""], ["Socio mayor", d.mayor ? `${d.mayor.x.nombre} ${d.mayor.x.apellidos} (${d.mayor.e} años)` : ""],
+      ["Incluye pendientes de aprobación", d.conPend ? "Sí" : "No"], ["Fecha", hoyISO()]];
+    const filaPct = f => [f.t, f.n, d.n ? r1(f.n*100/d.n) : 0];
+    const hojas = [
+      {nombre:"Resumen", cabeceras:["Dato","Valor"], filas:resumen, anchos:[40,44], sinFiltro:true},
+      {nombre:"Por tramo de cuota", cabeceras:["Tramo","Socios","%","Edad media"], filas:d.cats.map(c=>[c.t, c.n, d.n ? r1(c.n*100/d.n) : 0, c.n ? r1(c.media) : ""]), anchos:[34,10,8,12], sinFiltro:true},
+      {nombre:`Franjas de ${d.paso} años`, cabeceras:["Franja de edad","Socios","%"], filas:d.franjas.map(f=>filaPct({t:`${f.t} años`, n:f.n})), anchos:[20,10,8], sinFiltro:true},
+      {nombre:"Listado", cabeceras:["Nº socio","Nombre","Apellidos","Fecha de nacimiento","Edad","Franja","Tramo de cuota","Estado"],
+        filas:d.con.map(p=>{ const a = Math.floor(p.e/d.paso)*d.paso; return [p.x.numero ?? "", p.x.nombre||"", p.x.apellidos||"", p.x.nacimiento, p.e, `${a} a ${a+d.paso-1}`, NOMBRE_CATEGORIA[categoriaDe(p.x)], p.x.estado==="aprobado"?"Activo":"Pendiente de aprobación"]; }),
+        anchos:[10,16,26,18,8,12,16,22]}
+    ];
+    descargarXlsx(`estadisticas-edad-socios-${hoyISO()}.xlsx`, crearLibro(hojas));
+    toast("Estadísticas descargadas");
+  },
   async subSocios(id){ S.adm.subSocios = id; refrescar(); },
   filtroRevisar(id){ S.adm.filtroRev = id; refrescar(); },
   async marcarRevisado(id, el){
@@ -2504,6 +2544,50 @@ function revisarDatosHTML(){
     ${lista.length ? `<ul class="lista-adm">${lista.map(({x,probs,dniTxt})=>`<li><div class="cuerpo"><strong>${esc(etiqCorta(x))}</strong>${x.nacimiento?` <span class="suave">${edad(x.nacimiento)} años</span>`:""}${x.estado==="pendiente"?' <span class="chip pend">Pendiente de aprobación</span>':""}
         ${probs.filter(q=>f==="todos"||q.tipo===f).map(q=>`<div class="problema"><p>${esc(q.texto)}</p>${arreglo(x,q,dniTxt)}</div>`).join("")}</div></li>`).join("")}</ul>`
       : `<p class="aviso" style="margin-top:16px">${todos.length ? "No hay nada pendiente de este tipo." : "No hay ningún dato pendiente de revisar. 👍"}</p>`}
+  </div>`;
+}
+
+/* ---------- Estadísticas de edad de los socios ---------- */
+function datosEstadisticas(){
+  const conPend = !!S.adm.estPend, paso = S.adm.estPaso || 10;
+  const base = S.adm.datos.socios.filter(x=>x.estado==="aprobado" || (conPend && x.estado==="pendiente"));
+  const con = base.filter(x=>x.nacimiento).map(x=>({x, e:edad(x.nacimiento)})).sort((a,b)=>a.e-b.e);
+  const edades = con.map(p=>p.e), n = edades.length;
+  const media = n ? edades.reduce((t,e)=>t+e,0)/n : 0;
+  const mediana = n ? (n%2 ? edades[(n-1)/2] : (edades[n/2-1]+edades[n/2])/2) : 0;
+  const cats = [["infantil","Menores de 12 (cuota gratuita)"],["joven","De 12 a 17 años"],["adulto","Adultos (18 o más)"]]
+    .map(([k,t])=>{ const l = con.filter(p=>categoriaDe(p.x)===k); return {t, n:l.length, media:l.length ? l.reduce((s,p)=>s+p.e,0)/l.length : 0}; });
+  const franjas = [];
+  if(n){ for(let a=0; a<=edades[n-1]; a+=paso){ const l = edades.filter(e=>e>=a && e<a+paso).length; franjas.push({t:`${a} a ${a+paso-1}`, n:l}); } }
+  return {base, con, n, media, mediana, sinFecha:base.length-n, cats, franjas, paso, conPend,
+    menores:edades.filter(e=>e<18).length, mayores65:edades.filter(e=>e>=65).length,
+    joven:con[0], mayor:con[n-1]};
+}
+const pct = (a,b) => b ? `${(a*100/b).toLocaleString("es-ES",{maximumFractionDigits:1})} %` : "—";
+const dec1 = v => v.toLocaleString("es-ES",{maximumFractionDigits:1});
+function estadisticasHTML(){
+  const d = datosEstadisticas();
+  const op = (clave, valor, texto, activo) => `<button type="button" class="btn peq ${activo?"":"sec"}" data-accion="estOpcion" data-id="${clave}" data-valor="${valor}" aria-pressed="${activo}">${texto}</button>`;
+  const barras = (filas) => { const max = Math.max(1, ...filas.map(f=>f.n)); return `<table class="est-tabla"><tbody>${filas.map(f=>`<tr><th scope="row">${esc(f.t)}</th><td class="est-barra"><span style="width:${(f.n*100/max).toFixed(1)}%"></span></td><td class="est-num">${f.n}</td><td class="est-pct">${pct(f.n,d.n)}</td></tr>`).join("")}</tbody></table>`; };
+  const quien = p => p ? `${esc(`${p.x.nombre} ${p.x.apellidos}`)}${p.x.numero?` (nº ${p.x.numero})`:""}` : "—";
+  return `<div class="estadisticas">
+    <div class="btns">${op("pend","0","Solo socios activos",!d.conPend)}${op("pend","1","Activos y pendientes de aprobación",d.conPend)}</div>
+    ${d.n ? `<div class="est-cifras">
+      <div><span class="est-grande">${d.n}</span><span>socios con fecha de nacimiento</span></div>
+      <div><span class="est-grande">${dec1(d.media)}</span><span>años de edad media</span></div>
+      <div><span class="est-grande">${dec1(d.mediana)}</span><span>años de mediana (la mitad tiene menos)</span></div>
+      <div><span class="est-grande">${d.menores}</span><span>menores de edad (${pct(d.menores,d.n)})</span></div>
+      <div><span class="est-grande">${d.mayores65}</span><span>de 65 años o más (${pct(d.mayores65,d.n)})</span></div>
+    </div>
+    <p class="suave">El socio más joven es ${quien(d.joven)}, con ${d.joven.e} ${d.joven.e===1?"año":"años"}, y el mayor ${quien(d.mayor)}, con ${d.mayor.e} años.${d.sinFecha?` <strong>${d.sinFecha} ${d.sinFecha===1?"socio no tiene":"socios no tienen"} fecha de nacimiento</strong> y no se ${d.sinFecha===1?"cuenta":"cuentan"}: puedes completarla en «Revisar datos».`:""}</p>
+    <h3 class="est-h">Por tramo de cuota</h3>
+    <p class="meta">Según la edad que se cumple en ${ANIO}, como la cuota.</p>
+    ${barras(d.cats.map(c=>({t:`${c.t}${c.n?` · media ${dec1(c.media)} años`:""}`, n:c.n})))}
+    <h3 class="est-h">Por franjas de edad</h3>
+    <div class="btns">${op("paso","10","Franjas de 10 años",d.paso===10)}${op("paso","5","Franjas de 5 años",d.paso===5)}</div>
+    ${barras(d.franjas.map(f=>({t:`${f.t} años`, n:f.n})))}
+    <div class="btns" style="margin-top:22px"><button class="btn" data-accion="descargarEstadisticas">Descargar estadísticas (Excel)</button></div>`
+    : `<p class="aviso" style="margin-top:16px">No hay socios con fecha de nacimiento para calcular estadísticas.</p>`}
   </div>`;
 }
 
