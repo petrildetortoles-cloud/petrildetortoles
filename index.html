@@ -364,6 +364,13 @@ html[data-modo="oscuro"] .sub-op[aria-current]{color:var(--papel)}
 .tabla-socios tr[hidden]{display:none}
 html[data-modo="oscuro"] .tabla-socios thead th{color:var(--papel)}
 
+/* Galería en las tarjetas de proyecto */
+.proy-galeria{display:block;margin:0;max-width:none}
+.proy-galeria .proy-portada img{aspect-ratio:4/3;max-height:none;object-fit:cover}
+.proy-minis{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px;margin-top:6px}
+.proy .proy-minis img{aspect-ratio:1/1}
+.proy .video{margin:12px 0}
+.fila .galeria{margin-top:14px}
 /* Galería de fotos, vídeos y visor */
 .galeria{display:grid;gap:8px;margin:14px 0;max-width:900px}
 .galeria.g1{grid-template-columns:1fr}
@@ -1180,7 +1187,7 @@ function filaActividad(a){
     <div class="f-fecha"><div class="f-dia">${d.getDate()}</div><div class="f-mes">${MESES[d.getMonth()]} ${d.getFullYear()}</div>${a.imagen?`<img class="a-img" src="${esc(a.imagen)}" alt="Cartel de ${esc(a.titulo)}" loading="lazy">`:""}</div>
     <div><h3>${esc(a.titulo)}${yo}</h3>
       ${a.descripcion?`<p>${esc(a.descripcion)}</p>`:""}
-      <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}</p>${precioHTML(a)}${plazas}</div>
+      <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}</p>${precioHTML(a)}${plazas}${galeriaHTML(a.imagenes||[], a.titulo)}${videosHTML(a.videos)}</div>
     <div class="f-accion">${botonActividad(a)}</div>
     ${S.apuntar?.id===a.id ? panelApuntar(a) : ""}
   </article>`;
@@ -1197,12 +1204,19 @@ function tarjetaCartel(a){
       <div class="cartel-acc">${botonActividad(a)}</div>
       ${S.apuntar?.id===a.id ? panelApuntar(a) : ""}</div></article>`;
 }
-function tarjetaProyecto(p,i){
-  const img = p.imagen ? `<img src="${esc(p.imagen)}" alt="${esc(p.titulo)}" loading="lazy">` : `<div class="ph ph${i%3}" aria-hidden="true">${esc((p.titulo||"?").trim().charAt(0).toUpperCase())}</div>`;
+function tarjetaProyecto(p,i,completo=false){
+  const fotos = fotosDe(p), vids = (p.videos||[]).filter(v=>videoEmbed(v));
+  const sinFoto = `<div class="ph ph${i%3}" aria-hidden="true">${esc((p.titulo||"?").trim().charAt(0).toUpperCase())}</div>`;
+  /* En la página de proyectos: portada, miniaturas del resto (todas se amplían) y vídeos.
+     En el inicio: solo la portada y una marca si hay más fotos o vídeos. */
+  const img = !fotos.length ? sinFoto : (completo
+    ? `<div class="galeria proy-galeria"><button type="button" class="foto-g proy-portada" data-accion="verFoto" aria-label="Ampliar la foto"><img src="${esc(fotos[0])}" alt="${esc(p.titulo)}" loading="lazy"></button>${fotos.length>1?`<div class="proy-minis">${fotos.slice(1).map((f,k)=>`<button type="button" class="foto-g" data-accion="verFoto" aria-label="Ampliar la foto ${k+2}"><img src="${esc(f)}" alt="" loading="lazy"></button>`).join("")}</div>`:""}</div>`
+    : `<img src="${esc(fotos[0])}" alt="${esc(p.titulo)}" loading="lazy">`);
+  const marcas = !completo && (fotos.length>1 || vids.length) ? `<p class="meta">${[fotos.length>1?`${fotos.length} fotos`:"", vids.length?(vids.length===1?"1 vídeo":`${vids.length} vídeos`):""].filter(Boolean).join(" · ")}</p>` : "";
   const url = safeUrl(p.enlace);
   return `<article class="proy">${img}
     <div class="proy-t"><h3>${esc(p.titulo)}</h3>${p.fecha?`<span class="chip sol">${esc(p.fecha)}</span>`:""}</div>
-    <p>${esc(p.descripcion)}</p>${url?`<a href="${esc(url)}" target="_blank" rel="noopener">Saber más</a>`:""}</article>`;
+    <p>${esc(p.descripcion)}</p>${completo?videosHTML(p.videos):marcas}${url?`<a href="${esc(url)}" target="_blank" rel="noopener">Saber más</a>`:""}</article>`;
 }
 function ticket(a){
   if(!a) return `<a class="ticket" href="#/actividades"><div class="ticket-a"><p class="t-etq">Próxima actividad</p><h2>Pronto anunciaremos nuevas actividades</h2></div><div class="ticket-b"><span>Consulta el calendario</span></div></a>`;
@@ -1252,7 +1266,7 @@ async function vistaInicio(){
   </section>`}
   <section class="seccion contenedor" style="padding-top:0">
     <div class="seccion-cab"><h2>Lo que hemos hecho</h2><a href="#/proyectos">Ver todos los proyectos</a></div>
-    ${ps.length?`<div class="rejilla">${ps.map(tarjetaProyecto).join("")}</div>`:vacio("Todavía no hay proyectos publicados","La junta puede añadirlos desde el panel.")}
+    ${ps.length?`<div class="rejilla">${ps.map((p,i)=>tarjetaProyecto(p,i)).join("")}</div>`:vacio("Todavía no hay proyectos publicados","La junta puede añadirlos desde el panel.")}
   </section>
   ${bandaContacto()}`;
 }
@@ -1296,7 +1310,7 @@ async function vistaProyectos(){
   const ps = ordenProyectos(await leer("proyectos"));
   return `<section class="contenedor pagina"><h1 class="h-pag">Proyectos</h1>
     <p class="intro" style="margin-bottom:40px">Un repaso a lo que hemos organizado hasta ahora.</p>
-    ${ps.length?`<div class="rejilla">${ps.map(tarjetaProyecto).join("")}</div>`:vacio("Todavía no hay proyectos publicados","Vuelve pronto.")}</section>`;
+    ${ps.length?`<div class="rejilla">${ps.map((p,i)=>tarjetaProyecto(p,i,true)).join("")}</div>`:vacio("Todavía no hay proyectos publicados","Vuelve pronto.")}</section>`;
 }
 const CATEGORIAS = ["General","Actividades","Lotería","Aviso"];
 function noticiaHTML(n, compacta){
@@ -1322,7 +1336,7 @@ function filaPasada(a){
     <div class="f-fecha"><div class="f-dia">${d.getDate()}</div><div class="f-mes">${MESES[d.getMonth()]} ${d.getFullYear()}</div>${a.imagen?`<img class="a-img" src="${esc(a.imagen)}" alt="Cartel de ${esc(a.titulo)}" loading="lazy">`:""}</div>
     <div><h3>${esc(a.titulo)}</h3>
       ${a.descripcion?`<p>${esc(a.descripcion)}</p>`:""}
-      <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}</p></div>
+      <p class="meta">${fechaLarga(d)}${a.lugar?`, ${esc(a.lugar)}`:""}</p>${galeriaHTML(a.imagenes||[], a.titulo)}${videosHTML(a.videos)}</div>
   </article>`;
 }
 async function vistaActividades(){
@@ -1953,6 +1967,8 @@ function admActividades(){
         </div>
         <small class="suave" style="margin-top:-6px">Déjalos vacíos si la actividad no tiene precio. Pon 0 si es gratis.</small>
         ${campoImagen(ed,"Cartel de la actividad (opcional)")}
+        ${campoFotos({imagenes:ed.imagenes||[]},"Más fotos (opcional)")}
+        ${campoVideos(ed)}
         <div class="acciones" style="margin:0"><button class="btn" type="submit">${ed.id?"Guardar cambios":"Publicar actividad"}</button>${ed.id?`<button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>`:""}</div>
       </form></div>
     <div><h2 style="font-size:1.8rem">Actividades</h2>
@@ -1992,7 +2008,8 @@ function admProyectos(){
         <div class="campo"><label for="titulo">Título</label><input id="titulo" name="titulo" required value="${esc(ed.titulo||"")}"></div>
         <div class="campo"><label for="fecha">Año o fecha</label><input id="fecha" name="fecha" placeholder="2025" value="${esc(ed.fecha||"")}"></div>
         <div class="campo"><label for="descripcion">Descripción</label><textarea id="descripcion" name="descripcion" required>${esc(ed.descripcion||"")}</textarea></div>
-        ${campoImagen(ed)}
+        ${campoFotos(ed)}
+        ${campoVideos(ed)}
         <div class="campo"><label for="enlace">Enlace para saber más (opcional)</label><input id="enlace" name="enlace" value="${esc(ed.enlace||"")}"></div>
         <div class="acciones" style="margin:0"><button class="btn" type="submit">${ed.id?"Guardar cambios":"Publicar proyecto"}</button>${ed.id?`<button type="button" class="btn sec" data-accion="cancelar">Cancelar</button>`:""}</div>
       </form></div>
@@ -2460,13 +2477,13 @@ function campoVideos(ed){
   return `<div class="campo"><label for="videos">Vídeos (opcional)</label><textarea id="videos" name="videos" style="min-height:80px" placeholder="https://www.youtube.com/watch?v=...">${esc((ed.videos||[]).join("\n"))}</textarea>
     <small>Pega los enlaces, uno por línea. Valen vídeos de YouTube, Vimeo o Google Drive (compartidos con «cualquier persona con el enlace»).</small></div>`;
 }
-async function fotosDeFormulario(fd, previas){
+async function fotosDeFormulario(fd, previas, pesoExtra=0){
   const quitar = new Set(fd.getAll("quitarFoto").map(Number));
   const fotos = previas.filter((_,i)=>!quitar.has(i));
   const nuevas = fd.getAll("fotos").filter(f=>f && f.size);
   if(fotos.length + nuevas.length > MAX_FOTOS) throw new Error(`Como máximo ${MAX_FOTOS} fotos. Quita alguna o elige menos.`);
   for(const f of nuevas) fotos.push(await archivoADataURL(f, 1000, .72));
-  if(fotos.reduce((t,f)=>t+f.length,0) > 880000) throw new Error("Las fotos ocupan demasiado para guardarlas juntas. Quita alguna o usa fotos más pequeñas.");
+  if(fotos.reduce((t,f)=>t+f.length,0) + pesoExtra > 880000) throw new Error(pesoExtra ? "El cartel y las fotos ocupan demasiado para guardarlos juntos. Quita alguna foto o usa fotos más pequeñas." : "Las fotos ocupan demasiado para guardarlas juntas. Quita alguna o usa fotos más pequeñas.");
   return fotos;
 }
 function videoEmbed(url){
@@ -2735,15 +2752,19 @@ const FORMS = {
   },
   async actividad(f,fd){
     const id = fd.get("id");
-    const datos = {titulo:fd.get("titulo").trim(), descripcion:fd.get("descripcion").trim(), fecha:fd.get("fecha"), lugar:fd.get("lugar").trim(), aforo:Math.max(0,parseInt(fd.get("aforo"))||0), precioSocio:precio(fd.get("precioSocio")), precioNoSocio:precio(fd.get("precioNoSocio")), imagen:await imagenDeFormulario(fd, S.adm.datos.actividades.find(x=>x.id===id)?.imagen, 1200)};
+    const datos = {titulo:fd.get("titulo").trim(), descripcion:fd.get("descripcion").trim(), fecha:fd.get("fecha"), lugar:fd.get("lugar").trim(), aforo:Math.max(0,parseInt(fd.get("aforo"))||0), precioSocio:precio(fd.get("precioSocio")), precioNoSocio:precio(fd.get("precioNoSocio"))};
+    const previa = S.adm.datos.actividades.find(x=>x.id===id);
+    datos.videos = videosDeFormulario(fd);
+    datos.imagen = await imagenDeFormulario(fd, previa?.imagen, 1200);
+    datos.imagenes = await fotosDeFormulario(fd, previa?.imagenes||[], (datos.imagen||"").length);
     if(id) await updateDoc(doc(db,"actividades",id),datos);
     else await addDoc(collection(db,"actividades"),{...datos, inscritos:{}, ocupadas:0, ocupadasExternos:0, creado:serverTimestamp()});
     S.adm.edit=null; toast(id?"Cambios guardados":"Actividad publicada"); refrescar();
   },
   async proyecto(f,fd){
     const id = fd.get("id"), previo = S.adm.datos.proyectos.find(x=>x.id===id);
-    const imagen = await imagenDeFormulario(fd, previo?.imagen);
-    const datos = {titulo:fd.get("titulo").trim(), fecha:fd.get("fecha").trim(), descripcion:fd.get("descripcion").trim(), enlace:fd.get("enlace").trim(), imagen};
+    const videos = videosDeFormulario(fd), imagenes = await fotosDeFormulario(fd, fotosDe(previo));
+    const datos = {titulo:fd.get("titulo").trim(), fecha:fd.get("fecha").trim(), descripcion:fd.get("descripcion").trim(), enlace:fd.get("enlace").trim(), imagenes, videos, imagen:""};
     if(id) await updateDoc(doc(db,"proyectos",id),datos);
     else await addDoc(collection(db,"proyectos"),{...datos, creado:serverTimestamp()});
     S.adm.edit=null; toast(id?"Cambios guardados":"Proyecto publicado"); refrescar();
